@@ -112,6 +112,8 @@ module "github_ops_app" {
 2. Create the app; the installer fills in the webhook URL, and GitHub asks you
    to confirm.
 3. Install the app on the organization from the success page.
+4. Add the app's icon: GitHub can't set it from the manifest, so the success
+   page offers it to download and links to the app's settings to upload it.
 
 The installer saves the app's credentials as SSM parameters under the
 `ssm_parameter_prefix` output, and the next invocation reads them. Once an app
@@ -222,7 +224,7 @@ for more details on these variables.
 | Name                           | Description                                                                                                  | Type           | Default                                             | Required |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------ | -------------- | --------------------------------------------------- | -------- |
 | `github_app_config`            | GitHub App: `org`, `app_id`, `private_key`, `installation_id`, `webhook_secret`, `base_url` (sensitive)      | `object`       | n/a                                                 | yes      |
-| `app_version`                  | git tag, branch, or commit of github-ops-app to build; `latest` builds its default branch                    | `string`       | `"v1.1.0"`                                          | no       |
+| `app_version`                  | git tag, branch, or commit of github-ops-app to build; `latest` builds its default branch                    | `string`       | `"v1.2.0"`                                          | no       |
 | `app_repo`                     | git URL of the github-ops-app source                                                                         | `string`       | `"https://github.com/cruxstack/github-ops-app.git"` | no       |
 | `app_force_rebuild_id`         | change to force a rebuild of the function's code                                                             | `string`       | `""`                                                | no       |
 | `log_level`                    | `debug`, `info`, `warn`, or `error`                                                                          | `string`       | `"info"`                                            | no       |

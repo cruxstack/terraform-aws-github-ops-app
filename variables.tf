@@ -3,7 +3,7 @@
 variable "app_version" {
   description = "Git tag, branch, or commit of github-ops-app to build. `latest` builds its default branch, which can include breaking changes."
   type        = string
-  default     = "v1.1.0"
+  default     = "v1.2.0"
 
   validation {
     condition     = length(trimspace(var.app_version)) > 0
