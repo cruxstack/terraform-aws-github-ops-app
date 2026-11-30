@@ -10,11 +10,29 @@ locals {
   goarch = var.lambda_config.architecture == "arm64" ? "arm64" : "amd64"
 
   # the config objects are sensitive as a whole; these flags reveal nothing
-  installer_enabled = var.installer_config.enabled
-  okta_enabled      = nonsensitive(var.okta_config.enabled)
-  slack_enabled     = nonsensitive(var.slack_config.enabled)
-  admin_enabled     = nonsensitive(var.admin_token_config.enabled)
-  store_secrets     = var.ssm_config.store_secrets
+  installer_enabled   = var.installer_config.enabled
+  okta_enabled        = nonsensitive(var.okta_config.enabled)
+  slack_enabled       = nonsensitive(var.slack_config.enabled)
+  slack_setup_enabled = var.slack_setup_config.enabled
+  admin_enabled       = nonsensitive(var.admin_token_config.enabled)
+  store_secrets       = var.ssm_config.store_secrets
+
+  # without a token, slack's token and signing secret are the ones the setup
+  # page saves under the prefix
+  slack_saved_credentials = local.slack_enabled && nonsensitive(var.slack_config.token == "")
+  slack_signing_secret    = local.slack_enabled && nonsensitive(var.slack_config.signing_secret != "")
+  # the slash command runs its jobs in async invocations of the function
+  slack_commands = local.slack_saved_credentials || local.slack_signing_secret
+  # the installer and the slack setup page save credentials under the prefix
+  saves_credentials = local.installer_enabled || local.slack_setup_enabled
+
+  reports_daily        = var.report_config.repeat == "daily"
+  report_state_prefix  = var.report_config.state_parameter_prefix != "" ? var.report_config.state_parameter_prefix : "${local.ssm_parameter_prefix}state/"
+  security_alerts_rate = coalesce(var.security_alerts_schedule.schedule_expression, local.reports_daily ? "rate(1 hour)" : "rate(24 hours)")
+
+  # built from its parts, since the function's own arn would make its role
+  # policy depend on it
+  function_arn = "arn:${local.aws_partition}:lambda:${local.aws_region_name}:${local.aws_account_id}:function:${module.this.id}"
 
   generate_webhook_secret = !local.installer_enabled && nonsensitive(var.github_app_config.webhook_secret == "")
   generate_admin_token    = local.admin_enabled && nonsensitive(var.admin_token_config.token == "")
@@ -32,7 +50,8 @@ locals {
     local.installer_enabled ? {} : { APP_GITHUB_APP_PRIVATE_KEY = var.github_app_config.private_key },
     local.installer_enabled || local.generate_webhook_secret ? {} : { APP_GITHUB_WEBHOOK_SECRET = var.github_app_config.webhook_secret },
     local.okta_enabled ? { APP_OKTA_PRIVATE_KEY = var.okta_config.private_key } : {},
-    local.slack_enabled ? { APP_SLACK_TOKEN = var.slack_config.token } : {},
+    local.slack_enabled && !local.slack_saved_credentials ? { APP_SLACK_TOKEN = var.slack_config.token } : {},
+    local.slack_signing_secret ? { APP_SLACK_SIGNING_SECRET = var.slack_config.signing_secret } : {},
     local.admin_enabled && !local.generate_admin_token ? { APP_ADMIN_TOKEN = var.admin_token_config.token } : {},
   )
   generated_secrets = merge(
@@ -55,18 +74,26 @@ locals {
     for name in local.secret_names :
     name => contains(local.stored_secret_names, name) ? try(aws_ssm_parameter.secret[name].arn, null) : local.secrets[name]
   }
-  readable_parameter_arns = distinct(concat(var.ssm_parameter_arns, values(local.secret_given_arns)))
+  slack_saved_credential_arns = local.slack_saved_credentials ? {
+    APP_SLACK_TOKEN          = "${local.ssm_parameter_arn_prefix}APP_SLACK_TOKEN"
+    APP_SLACK_SIGNING_SECRET = "${local.ssm_parameter_arn_prefix}APP_SLACK_SIGNING_SECRET"
+  } : {}
+  readable_parameter_arns = distinct(concat(var.ssm_parameter_arns, values(local.secret_given_arns), values(local.slack_saved_credential_arns)))
+
+  # the installers save credentials under the prefix
+  credential_store_environment = local.saves_credentials ? merge({
+    STORAGE_MODE             = "aws-ssm"
+    AWS_SSM_PARAMETER_PREFIX = local.ssm_parameter_prefix
+  }, var.ssm_config.kms_key_arn != "" ? { AWS_SSM_KMS_KEY_ID = var.ssm_config.kms_key_arn } : {}) : {}
 
   # the installer saves the credentials under the prefix, and the function
   # reads them from there once they exist
-  github_credentials_environment = local.installer_enabled ? merge({
+  github_credentials_environment = local.installer_enabled ? {
     GITHUB_APP_INSTALLER_ENABLED = "true"
-    STORAGE_MODE                 = "aws-ssm"
-    AWS_SSM_PARAMETER_PREFIX     = local.ssm_parameter_prefix
     APP_GITHUB_APP_ID            = "${local.ssm_parameter_arn_prefix}APP_GITHUB_APP_ID"
     APP_GITHUB_APP_PRIVATE_KEY   = "${local.ssm_parameter_arn_prefix}APP_GITHUB_APP_PRIVATE_KEY"
     APP_GITHUB_WEBHOOK_SECRET    = "${local.ssm_parameter_arn_prefix}APP_GITHUB_WEBHOOK_SECRET"
-    }, var.ssm_config.kms_key_arn != "" ? { AWS_SSM_KMS_KEY_ID = var.ssm_config.kms_key_arn } : {}) : {
+    } : {
     APP_GITHUB_APP_ID = var.github_app_config.app_id
   }
 
@@ -117,8 +144,22 @@ locals {
       var.slack_config.channel_orphaned_users != "" ? { APP_SLACK_CHANNEL_ORPHANED_USERS = var.slack_config.channel_orphaned_users } : {},
       var.slack_config.channel_security_alerts != "" ? { APP_SLACK_CHANNEL_SECURITY_ALERTS = var.slack_config.channel_security_alerts } : {},
       var.pr_compliance_config.slack_footer_note != "" ? { APP_SLACK_FOOTER_NOTE_PR_BYPASS = var.pr_compliance_config.slack_footer_note } : {},
+      var.slack_config.command != "" ? { APP_SLACK_COMMAND = var.slack_config.command } : {},
+      length(var.slack_config.command_allowed_users) > 0 ? { APP_SLACK_COMMAND_ALLOWED_USERS = join(",", var.slack_config.command_allowed_users) } : {},
     ) : {},
+    local.slack_setup_enabled ? merge(
+      { APP_SLACK_SETUP_ENABLED = "true" },
+      var.slack_setup_config.app_name != "" ? { APP_SLACK_APP_NAME = var.slack_setup_config.app_name } : {},
+    ) : {},
+    local.reports_daily ? {
+      APP_REPORT_REPEAT     = "daily"
+      APP_REPORT_DAILY_TIME = var.report_config.daily_time
+      APP_REPORT_TIMEZONE   = var.report_config.timezone
+      APP_STATE_SSM_PREFIX  = local.report_state_prefix
+    } : {},
+    local.credential_store_environment,
     local.github_credentials_environment,
+    local.slack_saved_credential_arns,
     local.secret_environment,
     var.lambda_environment_variables,
   )
@@ -224,6 +265,10 @@ resource "aws_lambda_function" "this" {
     precondition {
       condition     = local.installer_enabled || nonsensitive(var.github_app_config.app_id != "" && var.github_app_config.private_key != "")
       error_message = "github_app_config.app_id and private_key are required unless installer_config.enabled is true."
+    }
+    precondition {
+      condition     = !local.slack_setup_enabled || local.slack_saved_credentials
+      error_message = "slack_setup_config.enabled requires slack_config.enabled with an empty token, so the function reads what the setup page saves."
     }
   }
 
@@ -386,7 +431,7 @@ resource "aws_cloudwatch_event_rule" "security_alerts" {
 
   name                = "${module.this.id}-security-alerts"
   description         = "Scheduled security alerts report of ${module.this.id}"
-  schedule_expression = var.security_alerts_schedule.schedule_expression
+  schedule_expression = local.security_alerts_rate
   tags                = module.this.tags
 
   lifecycle {
@@ -480,9 +525,9 @@ data "aws_iam_policy_document" "this" {
     }
   }
 
-  # the installer reads its status and saves the credentials under the prefix
+  # the installers read their status and save credentials under the prefix
   dynamic "statement" {
-    for_each = local.installer_enabled ? [1] : []
+    for_each = local.saves_credentials ? [1] : []
 
     content {
       sid    = "InstallerCredentials"
@@ -501,7 +546,7 @@ data "aws_iam_policy_document" "this" {
     content {
       sid       = "SecretsKey"
       effect    = "Allow"
-      actions   = local.installer_enabled ? ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"] : ["kms:Decrypt"]
+      actions   = local.saves_credentials ? ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"] : ["kms:Decrypt"]
       resources = [var.ssm_config.kms_key_arn]
     }
   }
@@ -514,6 +559,34 @@ data "aws_iam_policy_document" "this" {
       effect    = "Allow"
       actions   = ["ssm:GetParameter"]
       resources = local.readable_parameter_arns
+    }
+  }
+
+  # daily reports remember what each report last posted
+  dynamic "statement" {
+    for_each = local.reports_daily ? [1] : []
+
+    content {
+      sid    = "ReportState"
+      effect = "Allow"
+      actions = [
+        "ssm:GetParameter",
+        "ssm:PutParameter",
+      ]
+      resources = ["arn:${local.aws_partition}:ssm:${local.aws_region_name}:${local.aws_account_id}:parameter${local.report_state_prefix}*"]
+    }
+  }
+
+  # the slash command answers slack at once and runs its job in an async
+  # invocation of the function
+  dynamic "statement" {
+    for_each = local.slack_commands ? [1] : []
+
+    content {
+      sid       = "SlackCommandJobs"
+      effect    = "Allow"
+      actions   = ["lambda:InvokeFunction"]
+      resources = [local.function_arn, "${local.function_arn}:*"]
     }
   }
 }

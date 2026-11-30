@@ -12,7 +12,7 @@ module "github_ops_app" {
   name        = "github-ops"
 
   # github-ops-app release to build
-  app_version = "v1.0.0"
+  app_version = "v1.1.0"
 
   # github app (required); the installation is looked up from the org, and a
   # webhook secret is generated when none is given
@@ -72,18 +72,31 @@ module "github_ops_app" {
     min_severity = "high"
   }
 
+  # hourly with daily reports
   security_alerts_schedule = {
-    enabled             = true
-    schedule_expression = "cron(0 13 ? * MON *)"
+    enabled = true
   }
 
-  # slack notifications (optional)
+  # post each report when it changes, and otherwise once a day at 09:00
+  report_config = {
+    repeat     = "daily"
+    daily_time = "09:00"
+    timezone   = "America/New_York"
+  }
+
+  # slack notifications and the slash command (optional)
   slack_config = {
     enabled                 = true
     token                   = var.slack_token
+    signing_secret          = var.slack_signing_secret
     channel                 = var.slack_channel
     channel_security_alerts = var.slack_channel_security_alerts
+    command_allowed_users   = var.slack_command_allowed_users
   }
+
+  # or let the function create the slack app: leave out token and
+  # signing_secret, enable the setup page, and visit the slack_setup_url output
+  # slack_setup_config = { enabled = true }
 
   lambda_config = {
     architecture = "arm64"
@@ -139,6 +152,19 @@ variable "slack_token" {
   type        = string
   sensitive   = true
   description = "Slack bot token"
+}
+
+variable "slack_signing_secret" {
+  type        = string
+  sensitive   = true
+  description = "Slack signing secret, for the slash command; empty turns it off"
+  default     = ""
+}
+
+variable "slack_command_allowed_users" {
+  type        = list(string)
+  description = "Slack user IDs that may run the slash command's actions"
+  default     = []
 }
 
 variable "slack_channel" {

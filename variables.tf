@@ -3,7 +3,7 @@
 variable "app_version" {
   description = "Git tag, branch, or commit of github-ops-app to build. `latest` builds its default branch, which can include breaking changes."
   type        = string
-  default     = "v1.0.0"
+  default     = "v1.1.0"
 
   validation {
     condition     = length(trimspace(var.app_version)) > 0
@@ -271,16 +271,49 @@ variable "security_alerts_config" {
 }
 
 variable "security_alerts_schedule" {
-  description = "EventBridge schedule for the security alerts report."
+  description = "EventBridge schedule for the security alerts report. The default is `rate(1 hour)` when `report_config.repeat` is `daily`, and `rate(24 hours)` otherwise."
   type = object({
     enabled             = optional(bool, false)
-    schedule_expression = optional(string, "rate(24 hours)")
+    schedule_expression = optional(string)
   })
   default = {}
 
   validation {
-    condition     = !var.security_alerts_schedule.enabled || can(regex("^(rate|cron)\\(", var.security_alerts_schedule.schedule_expression))
+    condition     = !var.security_alerts_schedule.enabled || var.security_alerts_schedule.schedule_expression == null || can(regex("^(rate|cron)\\(", var.security_alerts_schedule.schedule_expression))
     error_message = "Schedule expression must be a valid EventBridge rate or cron expression."
+  }
+}
+
+# ----------------------------------------------------------------- reports ---
+
+variable "report_config" {
+  description = "How often the scheduled reports post to Slack. `every-run` posts after every run. `daily` posts a report when it changes, and otherwise once a day at the first run after `daily_time` (24-hour) in `timezone`, so the schedules can run hourly; the function keeps what each report last posted in SSM String parameters under `state_parameter_prefix` (default `<ssm_config.parameter_prefix>state/`)."
+  type = object({
+    repeat                 = optional(string, "every-run")
+    daily_time             = optional(string, "09:00")
+    timezone               = optional(string, "UTC")
+    state_parameter_prefix = optional(string, "")
+  })
+  default = {}
+
+  validation {
+    condition     = contains(["every-run", "daily"], var.report_config.repeat)
+    error_message = "report_config.repeat must be every-run or daily."
+  }
+
+  validation {
+    condition     = can(regex("^([01][0-9]|2[0-3]):[0-5][0-9]$", var.report_config.daily_time))
+    error_message = "report_config.daily_time must be a 24-hour time, such as 09:00."
+  }
+
+  validation {
+    condition     = length(trimspace(var.report_config.timezone)) > 0
+    error_message = "report_config.timezone must be a time zone, such as America/New_York."
+  }
+
+  validation {
+    condition     = var.report_config.state_parameter_prefix == "" || can(regex("^/([A-Za-z0-9_.-]+/)+$", var.report_config.state_parameter_prefix))
+    error_message = "report_config.state_parameter_prefix must start and end with a slash, such as /github-ops-app/state/."
   }
 }
 
@@ -304,22 +337,54 @@ variable "pr_compliance_config" {
 # ------------------------------------------------------------------- slack ---
 
 variable "slack_config" {
-  description = "Slack notifications. Each `channel_*` overrides `channel` for one report."
+  description = "Slack notifications and the slash command. Each `channel_*` overrides `channel` for one report. Leave `token` empty to use the token and signing secret the Slack setup page saves under `ssm_config.parameter_prefix` (see `slack_setup_config`). `signing_secret` turns on the slash command, `command` (default `/github-ops`), whose actions only the Slack user IDs in `command_allowed_users` may run."
   sensitive   = true
   type = object({
     enabled                 = optional(bool, false)
     token                   = optional(string, "")
+    signing_secret          = optional(string, "")
     channel                 = optional(string, "")
     channel_pr_bypass       = optional(string, "")
     channel_okta_sync       = optional(string, "")
     channel_orphaned_users  = optional(string, "")
     channel_security_alerts = optional(string, "")
+    command                 = optional(string, "")
+    command_allowed_users   = optional(list(string), [])
   })
   default = {}
 
   validation {
-    condition     = !var.slack_config.enabled || (var.slack_config.token != "" && var.slack_config.channel != "")
-    error_message = "When Slack is enabled, both token and channel must be specified."
+    condition     = !var.slack_config.enabled || var.slack_config.channel != ""
+    error_message = "When Slack is enabled, channel must be specified."
+  }
+
+  validation {
+    condition     = var.slack_config.signing_secret == "" || var.slack_config.token != ""
+    error_message = "slack_config.signing_secret requires token; without a token, both come from the Slack setup page."
+  }
+
+  validation {
+    condition     = var.slack_config.command == "" || can(regex("^/[a-z0-9][a-z0-9_-]{0,30}$", var.slack_config.command))
+    error_message = "slack_config.command must be a slash command, such as /github-ops."
+  }
+
+  validation {
+    condition     = alltrue([for u in var.slack_config.command_allowed_users : can(regex("^[UW][A-Z0-9]{2,}$", u))])
+    error_message = "slack_config.command_allowed_users must be Slack user IDs, such as U0123ABCD."
+  }
+}
+
+variable "slack_setup_config" {
+  description = "Slack setup page. When enabled, the function serves `/slack/setup`, which creates and installs the Slack app and saves its token and signing secret to SSM under `ssm_config.parameter_prefix`, where the function reads them while `slack_config.token` is empty. `app_name` is the app's name in Slack (default `GitHub Ops`). Disable it once the app is installed."
+  type = object({
+    enabled  = optional(bool, false)
+    app_name = optional(string, "")
+  })
+  default = {}
+
+  validation {
+    condition     = length(var.slack_setup_config.app_name) <= 35
+    error_message = "slack_setup_config.app_name must be at most 35 characters."
   }
 }
 

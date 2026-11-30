@@ -18,6 +18,12 @@ its periodic jobs.
 - **Secrets in SSM** - Secrets are SecureString parameters the function reads
   at startup, not values in its configuration
 - **Slack notifications** - Reports for each feature, in per-feature channels
+- **Slack setup page** - Optionally create and install the Slack app from the
+  function, with its credentials saved to SSM
+- **Slack slash command** - Let allowed users resync Okta groups or post the
+  security alerts report on demand
+- **Daily reports** - Run the checks hourly, and post a report when it changes
+  and otherwise once a day
 
 ## Requirements
 
@@ -114,10 +120,80 @@ is registered, the function refuses new installer codes. Afterwards, set
 credentials. Terraform doesn't manage the parameters the installer creates, so
 `terraform destroy` leaves them.
 
+### Slack Setup Page
+
+Leave out the Slack token and enable the setup page to create the Slack app
+from the function:
+
+```hcl
+  slack_config = {
+    enabled = true
+    channel = "C01234ABCDE"
+  }
+
+  slack_setup_config = { enabled = true }
+```
+
+1. Apply, and open the `slack_setup_url` output.
+2. Create the app, with an app configuration token or by hand, and install it
+   in the workspace. The page shows your Slack user ID.
+3. Add the user IDs that may run the slash command to
+   `slack_config.command_allowed_users`, turn the page off with
+   `slack_setup_config = { enabled = false }`, and apply.
+
+The page saves the token and signing secret as SSM parameters under the
+`ssm_parameter_prefix` output. While `slack_config.token` is empty, the
+function reads them from there, before and after the setup is turned off.
+Terraform doesn't manage these parameters either.
+
+### Slash Command
+
+`/github-ops sync` runs the Okta sync and `/github-ops security-alerts` posts
+the security alerts report, for the Slack user IDs in
+`slack_config.command_allowed_users`. An app from the setup page has the
+command already. For an app you made yourself, add the command with the
+`slack_command_url` output as its request URL, and set the signing secret:
+
+```hcl
+  slack_config = {
+    enabled               = true
+    token                 = var.slack_token
+    signing_secret        = var.slack_signing_secret
+    channel               = "C01234ABCDE"
+    command_allowed_users = ["U01ABC2DEFG"]
+  }
+```
+
+The command answers Slack at once and runs its job in an asynchronous
+invocation of the function, so the function's role may invoke itself.
+
+### Daily Reports
+
+By default, the Okta sync, orphaned users, and security alerts reports post
+after every run. To check hourly without hourly messages:
+
+```hcl
+  report_config = {
+    repeat     = "daily"
+    daily_time = "09:00"
+    timezone   = "America/New_York"
+  }
+
+  okta_sync_schedule       = { enabled = true }
+  security_alerts_schedule = { enabled = true }
+```
+
+A report then posts when the run changed team members or the report differs
+from the last one posted, and otherwise once a day, at the first run after
+`daily_time`. Both schedules default to `rate(1 hour)`. The function keeps
+what each report last posted as String parameters under the
+`report_state_parameter_prefix` output, and may read and write only those.
+
 ### Secrets
 
 Each secret the module passes to the function (the GitHub App private key,
-webhook secret, Okta private key, Slack token, and admin token) is a
+webhook secret, Okta private key, Slack token and signing secret, and admin
+token) is a
 SecureString parameter under `ssm_config.parameter_prefix`, and the function
 gets the parameter's ARN, so the value doesn't appear in the function's
 configuration. The function's role can read only those parameters. Set
@@ -143,27 +219,29 @@ other optional variables (e.g., `name`, `tags`, etc.) provided by the
 `cloudposse/label/null` module. Please refer to its [documentation](https://registry.terraform.io/modules/cloudposse/label/null/latest)
 for more details on these variables.
 
-| Name                           | Description                                                                                             | Type           | Default                                             | Required |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------- | -------------- | --------------------------------------------------- | -------- |
-| `github_app_config`            | GitHub App: `org`, `app_id`, `private_key`, `installation_id`, `webhook_secret`, `base_url` (sensitive) | `object`       | n/a                                                 | yes      |
-| `app_version`                  | git tag, branch, or commit of github-ops-app to build; `latest` builds its default branch               | `string`       | `"v1.0.0"`                                          | no       |
-| `app_repo`                     | git URL of the github-ops-app source                                                                    | `string`       | `"https://github.com/cruxstack/github-ops-app.git"` | no       |
-| `app_force_rebuild_id`         | change to force a rebuild of the function's code                                                        | `string`       | `""`                                                | no       |
-| `log_level`                    | `debug`, `info`, `warn`, or `error`                                                                     | `string`       | `"info"`                                            | no       |
-| `installer_config`             | `enabled`: serve the GitHub App installer at `/setup`                                                   | `object`       | `{}`                                                | no       |
-| `ssm_config`                   | `store_secrets`, `parameter_prefix` (default `/<id>/`), `kms_key_arn`                                   | `object`       | `{}`                                                | no       |
-| `ssm_parameter_arns`           | other parameter ARNs the function may read                                                              | `list(string)` | `[]`                                                | no       |
-| `admin_token_config`           | `enabled`, `token` (generated if empty, at least 16 characters) (sensitive)                             | `object`       | `{}`                                                | no       |
-| `okta_config`                  | Okta group sync; see [below](#okta-sync-rules) (sensitive)                                              | `object`       | `{}`                                                | no       |
-| `okta_sync_schedule`           | `enabled`, `schedule_expression` (default `rate(1 hour)`)                                               | `object`       | `{}`                                                | no       |
-| `pr_compliance_config`         | `enabled`, `monitored_branches` (names or globs), `slack_footer_note`                                   | `object`       | `{}`                                                | no       |
-| `security_alerts_config`       | `enabled`, `min_age_days` (default `30`), `min_severity` (default `high`)                               | `object`       | `{}`                                                | no       |
-| `security_alerts_schedule`     | `enabled`, `schedule_expression` (default `rate(24 hours)`)                                             | `object`       | `{}`                                                | no       |
-| `slack_config`                 | `enabled`, `token`, `channel`, and `channel_*` overrides per report (sensitive)                         | `object`       | `{}`                                                | no       |
-| `api_gateway_config`           | `enabled`, `stage_name` (default `v1`), `throttling_burst_limit`, `throttling_rate_limit`               | `object`       | `{}`                                                | no       |
-| `lambda_config`                | `memory_size` (256), `timeout` (600), `architecture` (`arm64`), `reserved_concurrent_executions`        | `object`       | `{}`                                                | no       |
-| `lambda_log_retention_days`    | days to keep the function's and API's logs                                                              | `number`       | `30`                                                | no       |
-| `lambda_environment_variables` | more environment variables for the function; they override the module's                                 | `map(string)`  | `{}`                                                | no       |
+| Name                           | Description                                                                                                  | Type           | Default                                             | Required |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------ | -------------- | --------------------------------------------------- | -------- |
+| `github_app_config`            | GitHub App: `org`, `app_id`, `private_key`, `installation_id`, `webhook_secret`, `base_url` (sensitive)      | `object`       | n/a                                                 | yes      |
+| `app_version`                  | git tag, branch, or commit of github-ops-app to build; `latest` builds its default branch                    | `string`       | `"v1.1.0"`                                          | no       |
+| `app_repo`                     | git URL of the github-ops-app source                                                                         | `string`       | `"https://github.com/cruxstack/github-ops-app.git"` | no       |
+| `app_force_rebuild_id`         | change to force a rebuild of the function's code                                                             | `string`       | `""`                                                | no       |
+| `log_level`                    | `debug`, `info`, `warn`, or `error`                                                                          | `string`       | `"info"`                                            | no       |
+| `installer_config`             | `enabled`: serve the GitHub App installer at `/setup`                                                        | `object`       | `{}`                                                | no       |
+| `ssm_config`                   | `store_secrets`, `parameter_prefix` (default `/<id>/`), `kms_key_arn`                                        | `object`       | `{}`                                                | no       |
+| `ssm_parameter_arns`           | other parameter ARNs the function may read                                                                   | `list(string)` | `[]`                                                | no       |
+| `admin_token_config`           | `enabled`, `token` (generated if empty, at least 16 characters) (sensitive)                                  | `object`       | `{}`                                                | no       |
+| `okta_config`                  | Okta group sync; see [below](#okta-sync-rules) (sensitive)                                                   | `object`       | `{}`                                                | no       |
+| `okta_sync_schedule`           | `enabled`, `schedule_expression` (default `rate(1 hour)`)                                                    | `object`       | `{}`                                                | no       |
+| `pr_compliance_config`         | `enabled`, `monitored_branches` (names or globs), `slack_footer_note`                                        | `object`       | `{}`                                                | no       |
+| `security_alerts_config`       | `enabled`, `min_age_days` (default `30`), `min_severity` (default `high`)                                    | `object`       | `{}`                                                | no       |
+| `security_alerts_schedule`     | `enabled`, `schedule_expression` (default `rate(1 hour)` with daily reports, else `rate(24 hours)`)          | `object`       | `{}`                                                | no       |
+| `report_config`                | `repeat` (`every-run` or `daily`), `daily_time` (`09:00`), `timezone` (`UTC`), `state_parameter_prefix`      | `object`       | `{}`                                                | no       |
+| `slack_config`                 | `enabled`, `token`, `signing_secret`, `channel`, `channel_*`, `command`, `command_allowed_users` (sensitive) | `object`       | `{}`                                                | no       |
+| `slack_setup_config`           | `enabled`: serve the Slack setup page at `/slack/setup`; `app_name`                                          | `object`       | `{}`                                                | no       |
+| `api_gateway_config`           | `enabled`, `stage_name` (default `v1`), `throttling_burst_limit`, `throttling_rate_limit`                    | `object`       | `{}`                                                | no       |
+| `lambda_config`                | `memory_size` (256), `timeout` (600), `architecture` (`arm64`), `reserved_concurrent_executions`             | `object`       | `{}`                                                | no       |
+| `lambda_log_retention_days`    | days to keep the function's and API's logs                                                                   | `number`       | `30`                                                | no       |
+| `lambda_environment_variables` | more environment variables for the function; they override the module's                                      | `map(string)`  | `{}`                                                | no       |
 
 ### Okta Sync Rules
 
@@ -203,6 +281,9 @@ for what each does.
 | `webhook_url`                           | webhook URL to set in the GitHub App's settings                              |
 | `webhook_secret`                        | webhook secret to set in the GitHub App (sensitive); null with the installer |
 | `setup_url`                             | URL of the GitHub App installer, when enabled                                |
+| `slack_setup_url`                       | URL of the Slack setup page, when enabled                                    |
+| `slack_command_url`                     | request URL of the slash command, for a Slack app's manifest                 |
+| `report_state_parameter_prefix`         | SSM path of the daily reports' state, when `report_config.repeat` is `daily` |
 | `public_url`                            | base URL of the app's routes, including the stage                            |
 | `admin_token`                           | token for the `/server/*` and `/scheduled/*` endpoints (sensitive)           |
 | `ssm_parameter_prefix`                  | SSM path of the secrets and the installer's credentials                      |
