@@ -81,6 +81,16 @@ output "setup_url" {
   value       = local.public_url != "" && local.installer_enabled ? "${local.public_url}/setup" : null
 }
 
+output "slack_setup_url" {
+  description = "URL of the Slack setup page, when it is enabled"
+  value       = local.public_url != "" && local.slack_setup_enabled ? "${local.public_url}/slack/setup" : null
+}
+
+output "slack_command_url" {
+  description = "Request URL of the Slack slash command, for an app's manifest; null without Slack"
+  value       = local.public_url != "" && local.slack_enabled ? "${local.public_url}/slack/commands" : null
+}
+
 output "webhook_secret" {
   description = "Webhook secret to set in the GitHub App's settings (generated if not provided); null when the installer creates the app"
   value       = local.enabled && !local.installer_enabled ? local.github_webhook_secret : null
@@ -98,6 +108,11 @@ output "admin_token" {
 output "ssm_parameter_prefix" {
   description = "SSM path under which secrets and the installer's credentials are kept"
   value       = local.enabled ? local.ssm_parameter_prefix : null
+}
+
+output "report_state_parameter_prefix" {
+  description = "SSM path where daily reports keep what they last posted, when report_config.repeat is daily"
+  value       = local.enabled && local.reports_daily ? local.report_state_prefix : null
 }
 
 output "ssm_parameter_arns" {
