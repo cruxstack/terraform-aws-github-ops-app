@@ -89,7 +89,7 @@ run "defaults" {
 
   assert {
     condition = alltrue([
-      buildkit_artifact.app[0].build_args.APP_VERSION == "v1.1.0",
+      buildkit_artifact.app[0].build_args.APP_VERSION == "v1.2.0",
       buildkit_artifact.app[0].build_args.GOARCH == "arm64",
       buildkit_artifact.app[0].artifact_dst_path == "./dist/test/package.zip",
     ])

@@ -12,7 +12,7 @@ module "github_ops_app" {
   name        = "github-ops"
 
   # github-ops-app release to build
-  app_version = "v1.1.0"
+  app_version = "v1.2.0"
 
   # github app (required); the installation is looked up from the org, and a
   # webhook secret is generated when none is given
