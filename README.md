@@ -12,7 +12,7 @@ its periodic jobs.
 - **PR compliance monitoring** - Report PRs merged without the reviews and
   status checks their branch requires
 - **Security alerts monitoring** - Report stale Dependabot, code scanning, and
-  secret scanning alerts
+  secret scanning alerts, leaving out archived repositories
 - **GitHub App installer** - Optionally create the GitHub App from the
   function, with its credentials saved to SSM
 - **Secrets in SSM** - Secrets are SecureString parameters the function reads
@@ -224,7 +224,7 @@ for more details on these variables.
 | Name                           | Description                                                                                                  | Type           | Default                                             | Required |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------ | -------------- | --------------------------------------------------- | -------- |
 | `github_app_config`            | GitHub App: `org`, `app_id`, `private_key`, `installation_id`, `webhook_secret`, `base_url` (sensitive)      | `object`       | n/a                                                 | yes      |
-| `app_version`                  | git tag, branch, or commit of github-ops-app to build; `latest` builds its default branch                    | `string`       | `"v1.2.0"`                                          | no       |
+| `app_version`                  | git tag, branch, or commit of github-ops-app to build; `latest` builds its default branch                    | `string`       | `"v1.3.0"`                                          | no       |
 | `app_repo`                     | git URL of the github-ops-app source                                                                         | `string`       | `"https://github.com/cruxstack/github-ops-app.git"` | no       |
 | `app_force_rebuild_id`         | change to force a rebuild of the function's code                                                             | `string`       | `""`                                                | no       |
 | `log_level`                    | `debug`, `info`, `warn`, or `error`                                                                          | `string`       | `"info"`                                            | no       |
@@ -235,7 +235,7 @@ for more details on these variables.
 | `okta_config`                  | Okta group sync; see [below](#okta-sync-rules) (sensitive)                                                   | `object`       | `{}`                                                | no       |
 | `okta_sync_schedule`           | `enabled`, `schedule_expression` (default `rate(1 hour)`)                                                    | `object`       | `{}`                                                | no       |
 | `pr_compliance_config`         | `enabled`, `monitored_branches` (names or globs), `slack_footer_note`                                        | `object`       | `{}`                                                | no       |
-| `security_alerts_config`       | `enabled`, `min_age_days` (default `30`), `min_severity` (default `high`)                                    | `object`       | `{}`                                                | no       |
+| `security_alerts_config`       | `enabled`, `min_age_days` (`30`), `min_severity` (`high`), `include_archived_repos` (`false`)                | `object`       | `{}`                                                | no       |
 | `security_alerts_schedule`     | `enabled`, `schedule_expression` (default `rate(1 hour)` with daily reports, else `rate(24 hours)`)          | `object`       | `{}`                                                | no       |
 | `report_config`                | `repeat` (`every-run` or `daily`), `daily_time` (`09:00`), `timezone` (`UTC`), `state_parameter_prefix`      | `object`       | `{}`                                                | no       |
 | `slack_config`                 | `enabled`, `token`, `signing_secret`, `channel`, `channel_*`, `command`, `command_allowed_users` (sensitive) | `object`       | `{}`                                                | no       |

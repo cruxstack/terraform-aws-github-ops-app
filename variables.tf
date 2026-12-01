@@ -3,7 +3,7 @@
 variable "app_version" {
   description = "Git tag, branch, or commit of github-ops-app to build. `latest` builds its default branch, which can include breaking changes."
   type        = string
-  default     = "v1.2.0"
+  default     = "v1.3.0"
 
   validation {
     condition     = length(trimspace(var.app_version)) > 0
@@ -251,11 +251,12 @@ variable "okta_sync_schedule" {
 # --------------------------------------------------------- security alerts ---
 
 variable "security_alerts_config" {
-  description = "Reports of open Dependabot, code scanning, and secret scanning alerts older than `min_age_days` at or above `min_severity`."
+  description = "Reports of open Dependabot, code scanning, and secret scanning alerts older than `min_age_days` at or above `min_severity`. Alerts in archived repositories are left out unless `include_archived_repos` is true."
   type = object({
-    enabled      = optional(bool, false)
-    min_age_days = optional(number, 30)
-    min_severity = optional(string, "high")
+    enabled                = optional(bool, false)
+    min_age_days           = optional(number, 30)
+    min_severity           = optional(string, "high")
+    include_archived_repos = optional(bool, false)
   })
   default = {}
 
