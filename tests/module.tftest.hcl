@@ -89,7 +89,7 @@ run "defaults" {
 
   assert {
     condition = alltrue([
-      buildkit_artifact.app[0].build_args.APP_VERSION == "v1.2.0",
+      buildkit_artifact.app[0].build_args.APP_VERSION == "v1.3.0",
       buildkit_artifact.app[0].build_args.GOARCH == "arm64",
       buildkit_artifact.app[0].artifact_dst_path == "./dist/test/package.zip",
     ])
@@ -231,7 +231,7 @@ run "okta_slack_and_schedules" {
       ]
     }
     okta_sync_schedule     = { enabled = true }
-    security_alerts_config = { enabled = true, min_age_days = 0 }
+    security_alerts_config = { enabled = true, min_age_days = 0, include_archived_repos = true }
     security_alerts_schedule = {
       enabled = true
     }
@@ -266,6 +266,7 @@ run "okta_slack_and_schedules" {
       aws_lambda_function.this[0].environment[0].variables.APP_SLACK_FOOTER_NOTE_PR_BYPASS == "_see the policy_",
       aws_lambda_function.this[0].environment[0].variables.APP_PR_MONITORED_BRANCHES == "main,release/*",
       aws_lambda_function.this[0].environment[0].variables.APP_SECURITY_ALERTS_MIN_AGE_DAYS == "0",
+      aws_lambda_function.this[0].environment[0].variables.APP_SECURITY_ALERTS_INCLUDE_ARCHIVED_REPOS == "true",
       contains(keys(aws_ssm_parameter.secret), "APP_OKTA_PRIVATE_KEY"),
       contains(keys(aws_ssm_parameter.secret), "APP_SLACK_TOKEN"),
     ]))
@@ -316,6 +317,7 @@ run "slack_commands_and_daily_reports" {
     condition = nonsensitive(alltrue([
       aws_lambda_function.this[0].environment[0].variables.APP_SLACK_SIGNING_SECRET == "arn:aws:ssm:us-east-1:111122223333:parameter/mock",
       aws_lambda_function.this[0].environment[0].variables.APP_SLACK_COMMAND == "/ops",
+      !contains(keys(aws_lambda_function.this[0].environment[0].variables), "APP_SECURITY_ALERTS_INCLUDE_ARCHIVED_REPOS"),
       aws_lambda_function.this[0].environment[0].variables.APP_SLACK_COMMAND_ALLOWED_USERS == "U0123ABCD,W0123ABCD",
       aws_lambda_function.this[0].environment[0].variables.APP_REPORT_REPEAT == "daily",
       aws_lambda_function.this[0].environment[0].variables.APP_REPORT_DAILY_TIME == "08:30",

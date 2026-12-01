@@ -12,7 +12,7 @@ module "github_ops_app" {
   name        = "github-ops"
 
   # github-ops-app release to build
-  app_version = "v1.2.0"
+  app_version = "v1.3.0"
 
   # github app (required); the installation is looked up from the org, and a
   # webhook secret is generated when none is given
@@ -70,6 +70,8 @@ module "github_ops_app" {
     enabled      = true
     min_age_days = 30
     min_severity = "high"
+    # alerts in archived repositories are left out unless this is true
+    include_archived_repos = false
   }
 
   # hourly with daily reports

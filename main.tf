@@ -125,6 +125,9 @@ locals {
       APP_SECURITY_ALERTS_MIN_AGE_DAYS = tostring(var.security_alerts_config.min_age_days)
       APP_SECURITY_ALERTS_MIN_SEVERITY = var.security_alerts_config.min_severity
     } : {},
+    var.security_alerts_config.enabled && var.security_alerts_config.include_archived_repos ? {
+      APP_SECURITY_ALERTS_INCLUDE_ARCHIVED_REPOS = "true"
+    } : {},
     local.okta_enabled ? merge(
       {
         APP_OKTA_DOMAIN                      = var.okta_config.domain
