@@ -97,10 +97,45 @@ locals {
     APP_GITHUB_APP_ID = var.github_app_config.app_id
   }
 
-  # with a named stage, api gateway passes paths with the stage prefix
-  api_enabled = local.enabled && var.api_gateway_config.enabled
-  base_path   = var.api_gateway_config.enabled && var.api_gateway_config.stage_name != "$default" ? "/${var.api_gateway_config.stage_name}" : ""
-  public_url  = local.api_enabled ? "${one(aws_apigatewayv2_api.this[*].api_endpoint)}${local.base_path}" : ""
+  api_enabled        = local.enabled && var.api_gateway_config.enabled
+  http_api_enabled   = local.api_enabled && var.http_api_enabled
+  api_domain_enabled = local.api_enabled && var.api_gateway_config.domain_name != ""
+  # the http api's named stage prefixes every path, and the rest api's
+  # resources sit under the same prefix, so both pass the function one path
+  base_path  = var.api_gateway_config.enabled && var.api_gateway_config.stage_name != "$default" ? "/${var.api_gateway_config.stage_name}" : ""
+  api_url    = local.api_domain_enabled ? "https://${var.api_gateway_config.domain_name}" : one(aws_api_gateway_stage.this[*].invoke_url)
+  public_url = local.api_enabled ? "${local.api_url}${local.base_path}" : ""
+
+  # endpoint access mode applies only to the enhanced security policies
+  api_endpoint_access_mode = startswith(var.api_gateway_config.security_policy, "SecurityPolicy_") ? var.api_gateway_config.endpoint_access_mode : null
+
+  # built from its parts, so the api doesn't depend on the function, whose
+  # environment has the api's url
+  function_invoke_arn = "arn:${local.aws_partition}:apigateway:${local.aws_region_name}:lambda:path/2015-03-31/functions/${local.function_arn}/invocations"
+
+  # routes as "METHOD /path"; the rest api's are under the base path
+  api_routes = ["ANY /{proxy+}"]
+  rest_api_operations = {
+    for route in local.api_routes : "${local.base_path}${split(" ", route)[1]}" => {
+      (split(" ", route)[0] == "ANY" ? "x-amazon-apigateway-any-method" : lower(split(" ", route)[0])) = {
+        parameters = [
+          for match in regexall("\\{([A-Za-z0-9_]+)\\+?\\}", split(" ", route)[1]) :
+          { name = match[0], in = "path", required = true, schema = { type = "string" } }
+        ]
+        "x-amazon-apigateway-integration" = {
+          type                 = "aws_proxy"
+          httpMethod           = "POST"
+          uri                  = local.function_invoke_arn
+          payloadFormatVersion = "1.0"
+        }
+      }
+    }...
+  }
+  rest_api_body = jsonencode({
+    openapi = "3.0.1"
+    info    = { title = module.this.id, version = "1.0" }
+    paths   = { for path, operations in local.rest_api_operations : path => merge(operations...) }
+  })
 
   # unset rule fields are left out, so the app applies its defaults
   okta_sync_rules = jsonencode([
@@ -293,8 +328,151 @@ resource "aws_cloudwatch_log_group" "lambda" {
 
 # ============================================================= api gateway ===
 
-resource "aws_apigatewayv2_api" "this" {
+resource "aws_api_gateway_rest_api" "this" {
   count = local.api_enabled ? 1 : 0
+
+  name                         = module.this.id
+  description                  = "GitHub Ops App webhooks and admin API"
+  body                         = local.rest_api_body
+  binary_media_types           = ["*/*"] # request bodies reach the function as base64
+  security_policy              = var.api_gateway_config.security_policy
+  endpoint_access_mode         = local.api_endpoint_access_mode
+  disable_execute_api_endpoint = local.api_domain_enabled
+
+  endpoint_configuration {
+    types = ["REGIONAL"]
+  }
+
+  lifecycle {
+    precondition {
+      condition     = !can(regex("^v(0|1\\.[0-3])\\.", var.app_version))
+      error_message = "The REST API needs github-ops-app v1.4.0 or later, which accepts its payload format 1.0 events; app_version is ${var.app_version}."
+    }
+  }
+
+  tags = module.this.tags
+}
+
+resource "aws_api_gateway_deployment" "this" {
+  count = local.api_enabled ? 1 : 0
+
+  rest_api_id = aws_api_gateway_rest_api.this[0].id
+
+  triggers = {
+    redeployment = sha1(local.rest_api_body)
+  }
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_api_gateway_stage" "this" {
+  count = local.api_enabled ? 1 : 0
+
+  rest_api_id   = aws_api_gateway_rest_api.this[0].id
+  deployment_id = aws_api_gateway_deployment.this[0].id
+  stage_name    = "default"
+
+  access_log_settings {
+    destination_arn = aws_cloudwatch_log_group.api_gateway[0].arn
+    format = jsonencode({
+      requestId         = "$context.requestId"
+      ip                = "$context.identity.sourceIp"
+      requestTime       = "$context.requestTime"
+      httpMethod        = "$context.httpMethod"
+      path              = "$context.path"
+      routeKey          = "$context.resourcePath"
+      status            = "$context.status"
+      protocol          = "$context.protocol"
+      responseLength    = "$context.responseLength"
+      integrationStatus = "$context.integration.status"
+      integrationError  = "$context.integration.error"
+    })
+  }
+
+  tags = module.this.tags
+}
+
+resource "aws_api_gateway_method_settings" "this" {
+  count = local.api_enabled ? 1 : 0
+
+  rest_api_id = aws_api_gateway_rest_api.this[0].id
+  stage_name  = aws_api_gateway_stage.this[0].stage_name
+  method_path = "*/*"
+
+  settings {
+    metrics_enabled        = false
+    logging_level          = "OFF"
+    throttling_burst_limit = var.api_gateway_config.throttling_burst_limit
+    throttling_rate_limit  = var.api_gateway_config.throttling_rate_limit
+  }
+}
+
+resource "aws_cloudwatch_log_group" "api_gateway" {
+  count = local.api_enabled ? 1 : 0
+
+  name              = "/aws/apigateway/${module.this.id}"
+  retention_in_days = var.lambda_log_retention_days
+  tags              = module.this.tags
+}
+
+resource "aws_lambda_permission" "rest_api" {
+  count = local.api_enabled ? 1 : 0
+
+  statement_id  = "AllowExecutionFromAPIGatewayRESTAPI"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.this[0].function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_api_gateway_rest_api.this[0].execution_arn}/*"
+}
+
+# ----------------------------------------------------------- custom domain ---
+
+resource "aws_api_gateway_domain_name" "this" {
+  count = local.api_domain_enabled ? 1 : 0
+
+  domain_name              = var.api_gateway_config.domain_name
+  regional_certificate_arn = var.api_gateway_config.certificate_arn
+  security_policy          = var.api_gateway_config.security_policy
+  endpoint_access_mode     = local.api_endpoint_access_mode
+
+  endpoint_configuration {
+    types = ["REGIONAL"]
+  }
+
+  tags = module.this.tags
+}
+
+resource "aws_api_gateway_base_path_mapping" "this" {
+  count = local.api_domain_enabled ? 1 : 0
+
+  api_id      = aws_api_gateway_rest_api.this[0].id
+  stage_name  = aws_api_gateway_stage.this[0].stage_name
+  domain_name = aws_api_gateway_domain_name.this[0].domain_name
+}
+
+resource "aws_route53_record" "api" {
+  count = local.api_domain_enabled && var.api_gateway_config.route53_zone_id != "" ? 1 : 0
+
+  zone_id = var.api_gateway_config.route53_zone_id
+  name    = aws_api_gateway_domain_name.this[0].domain_name
+  type    = "A"
+
+  alias {
+    name                   = aws_api_gateway_domain_name.this[0].regional_domain_name
+    zone_id                = aws_api_gateway_domain_name.this[0].regional_zone_id
+    evaluate_target_health = false
+  }
+}
+
+# ---------------------------------------------------------------- http api ---
+
+# the http api of module versions before v2, kept by http_api_enabled at its
+# old url while callers move to the rest api
+
+resource "aws_apigatewayv2_api" "this" {
+  count = local.http_api_enabled ? 1 : 0
 
   name          = module.this.id
   protocol_type = "HTTP"
@@ -304,7 +482,7 @@ resource "aws_apigatewayv2_api" "this" {
 }
 
 resource "aws_apigatewayv2_stage" "this" {
-  count = local.api_enabled ? 1 : 0
+  count = local.http_api_enabled ? 1 : 0
 
   api_id      = aws_apigatewayv2_api.this[0].id
   name        = var.api_gateway_config.stage_name
@@ -335,16 +513,8 @@ resource "aws_apigatewayv2_stage" "this" {
   tags = module.this.tags
 }
 
-resource "aws_cloudwatch_log_group" "api_gateway" {
-  count = local.api_enabled ? 1 : 0
-
-  name              = "/aws/apigateway/${module.this.id}"
-  retention_in_days = var.lambda_log_retention_days
-  tags              = module.this.tags
-}
-
 resource "aws_apigatewayv2_integration" "this" {
-  count = local.api_enabled ? 1 : 0
+  count = local.http_api_enabled ? 1 : 0
 
   api_id                 = aws_apigatewayv2_api.this[0].id
   integration_type       = "AWS_PROXY"
@@ -353,15 +523,15 @@ resource "aws_apigatewayv2_integration" "this" {
 }
 
 resource "aws_apigatewayv2_route" "proxy" {
-  count = local.api_enabled ? 1 : 0
+  count = local.http_api_enabled ? 1 : 0
 
   api_id    = aws_apigatewayv2_api.this[0].id
-  route_key = "ANY /{proxy+}"
+  route_key = local.api_routes[0]
   target    = "integrations/${aws_apigatewayv2_integration.this[0].id}"
 }
 
 resource "aws_lambda_permission" "api_gateway" {
-  count = local.api_enabled ? 1 : 0
+  count = local.http_api_enabled ? 1 : 0
 
   statement_id  = "AllowExecutionFromAPIGateway"
   action        = "lambda:InvokeFunction"

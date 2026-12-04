@@ -37,10 +37,28 @@ mock_provider "aws" {
       arn = "arn:aws:logs:us-east-1:111122223333:log-group:mock"
     }
   }
+  mock_resource "aws_api_gateway_rest_api" {
+    defaults = {
+      id            = "abc123"
+      arn           = "arn:aws:apigateway:us-east-1::/restapis/abc123"
+      execution_arn = "arn:aws:execute-api:us-east-1:111122223333:abc123"
+    }
+  }
+  mock_resource "aws_api_gateway_stage" {
+    defaults = {
+      invoke_url = "https://abc123.execute-api.us-east-1.amazonaws.com/default"
+    }
+  }
+  mock_resource "aws_api_gateway_domain_name" {
+    defaults = {
+      regional_domain_name = "d-xyz789.execute-api.us-east-1.amazonaws.com"
+      regional_zone_id     = "Z1UJRXOUMOOFQ8"
+    }
+  }
   mock_resource "aws_apigatewayv2_api" {
     defaults = {
-      api_endpoint  = "https://abc123.execute-api.us-east-1.amazonaws.com"
-      execution_arn = "arn:aws:execute-api:us-east-1:111122223333:abc123"
+      api_endpoint  = "https://old456.execute-api.us-east-1.amazonaws.com"
+      execution_arn = "arn:aws:execute-api:us-east-1:111122223333:old456"
     }
   }
   mock_resource "aws_cloudwatch_event_rule" {
@@ -89,7 +107,7 @@ run "defaults" {
 
   assert {
     condition = alltrue([
-      buildkit_artifact.app[0].build_args.APP_VERSION == "v1.3.0",
+      buildkit_artifact.app[0].build_args.APP_VERSION == "v1.4.0",
       buildkit_artifact.app[0].build_args.GOARCH == "arm64",
       buildkit_artifact.app[0].artifact_dst_path == "./dist/test/package.zip",
     ])
@@ -102,11 +120,11 @@ run "defaults" {
       aws_lambda_function.this[0].environment[0].variables.APP_GITHUB_ORG == "acme",
       aws_lambda_function.this[0].environment[0].variables.APP_GITHUB_APP_ID == "123456",
       aws_lambda_function.this[0].environment[0].variables.APP_BASE_PATH == "/v1",
-      aws_lambda_function.this[0].environment[0].variables.APP_PUBLIC_URL == "https://abc123.execute-api.us-east-1.amazonaws.com/v1",
+      aws_lambda_function.this[0].environment[0].variables.APP_PUBLIC_URL == "https://abc123.execute-api.us-east-1.amazonaws.com/default/v1",
       !contains(keys(aws_lambda_function.this[0].environment[0].variables), "APP_GITHUB_INSTALLATION_ID"),
       !contains(keys(aws_lambda_function.this[0].environment[0].variables), "APP_OKTA_DOMAIN"),
     ]))
-    error_message = "the function should get the github settings and the stage's base path"
+    error_message = "the function should get the github settings, and the rest api's url and base path"
   }
 
   assert {
@@ -150,13 +168,69 @@ run "defaults" {
 
   assert {
     condition = alltrue([
-      output.webhook_url == "https://abc123.execute-api.us-east-1.amazonaws.com/v1/webhooks",
+      output.webhook_url == "https://abc123.execute-api.us-east-1.amazonaws.com/default/v1/webhooks",
+      output.api_gateway_endpoint == "https://abc123.execute-api.us-east-1.amazonaws.com/default",
       output.setup_url == null,
       length(aws_cloudwatch_event_rule.okta_sync) == 0,
       length(aws_cloudwatch_event_rule.security_alerts) == 0,
-      aws_apigatewayv2_stage.this[0].default_route_settings[0].throttling_rate_limit == 50,
     ])
-    error_message = "the webhook url should include the stage, with no schedules and throttled routes"
+    error_message = "the webhook url should be on the rest api's stage, under the base path, with no schedules"
+  }
+
+  assert {
+    condition = alltrue([
+      aws_api_gateway_rest_api.this[0].security_policy == "SecurityPolicy_TLS13_1_2_PFS_PQ_2025_09",
+      aws_api_gateway_rest_api.this[0].endpoint_access_mode == "BASIC",
+      aws_api_gateway_rest_api.this[0].endpoint_configuration[0].types == tolist(["REGIONAL"]),
+      aws_api_gateway_rest_api.this[0].binary_media_types == tolist(["*/*"]),
+      aws_api_gateway_rest_api.this[0].disable_execute_api_endpoint == false,
+    ])
+    error_message = "the rest api should be regional, use the post-quantum tls policy, pass bodies as base64, and keep its execute-api endpoint without a domain"
+  }
+
+  assert {
+    condition = alltrue([
+      keys(jsondecode(aws_api_gateway_rest_api.this[0].body).paths) == ["/v1/{proxy+}"],
+      jsondecode(aws_api_gateway_rest_api.this[0].body).paths["/v1/{proxy+}"]["x-amazon-apigateway-any-method"] == {
+        parameters = [{ name = "proxy", in = "path", required = true, schema = { type = "string" } }]
+        "x-amazon-apigateway-integration" = {
+          type                 = "aws_proxy"
+          httpMethod           = "POST"
+          uri                  = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:111122223333:function:test/invocations"
+          payloadFormatVersion = "1.0"
+        }
+      },
+    ])
+    error_message = "the rest api should send any method under the base path to the function"
+  }
+
+  assert {
+    condition = alltrue([
+      aws_api_gateway_deployment.this[0].triggers.redeployment == sha1(aws_api_gateway_rest_api.this[0].body),
+      aws_api_gateway_stage.this[0].stage_name == "default",
+      jsondecode(aws_api_gateway_stage.this[0].access_log_settings[0].format).routeKey == "$context.resourcePath",
+      jsondecode(aws_api_gateway_stage.this[0].access_log_settings[0].format).integrationError == "$context.integration.error",
+      aws_api_gateway_method_settings.this[0].method_path == "*/*",
+      aws_api_gateway_method_settings.this[0].settings[0].throttling_rate_limit == 50,
+      aws_api_gateway_method_settings.this[0].settings[0].throttling_burst_limit == 100,
+      aws_api_gateway_method_settings.this[0].settings[0].logging_level == "OFF",
+      aws_api_gateway_method_settings.this[0].settings[0].metrics_enabled == false,
+      aws_lambda_permission.rest_api[0].source_arn == "arn:aws:execute-api:us-east-1:111122223333:abc123/*",
+    ])
+    error_message = "the rest api should redeploy when its routes change, log access, throttle, and be allowed to invoke the function"
+  }
+
+  assert {
+    condition = alltrue([
+      length(aws_apigatewayv2_api.this) == 0,
+      length(aws_apigatewayv2_stage.this) == 0,
+      length(aws_lambda_permission.api_gateway) == 0,
+      length(aws_api_gateway_domain_name.this) == 0,
+      length(aws_route53_record.api) == 0,
+      output.http_api_endpoint == null,
+      output.api_gateway_domain_regional_domain_name == null,
+    ])
+    error_message = "without http_api_enabled or a domain, there should be no http api and no domain"
   }
 }
 
@@ -202,7 +276,7 @@ run "installer" {
     condition = alltrue([
       toset(keys(aws_ssm_parameter.secret)) == toset(["APP_ADMIN_TOKEN"]),
       length(random_password.webhook_secret) == 0,
-      output.setup_url == "https://abc123.execute-api.us-east-1.amazonaws.com/v1/setup",
+      output.setup_url == "https://abc123.execute-api.us-east-1.amazonaws.com/default/v1/setup",
       output.webhook_secret == null,
     ])
     error_message = "the module should not create the github app's credentials in installer mode"
@@ -352,7 +426,7 @@ run "slack_commands_and_daily_reports" {
     condition = alltrue([
       aws_cloudwatch_event_rule.security_alerts[0].schedule_expression == "rate(1 hour)",
       aws_cloudwatch_event_rule.okta_sync[0].schedule_expression == "rate(1 hour)",
-      output.slack_command_url == "https://abc123.execute-api.us-east-1.amazonaws.com/v1/slack/commands",
+      output.slack_command_url == "https://abc123.execute-api.us-east-1.amazonaws.com/default/v1/slack/commands",
       output.report_state_parameter_prefix == "/test/state/",
     ])
     error_message = "with daily reports, both schedules should run hourly by default"
@@ -396,7 +470,7 @@ run "slack_setup" {
         s.sid == "SecretsKey" && contains(s.actions, "kms:Encrypt")
       ]),
       anytrue([for s in data.aws_iam_policy_document.this[0].statement : s.sid == "SlackCommandJobs"]),
-      output.slack_setup_url == "https://abc123.execute-api.us-east-1.amazonaws.com/v1/slack/setup",
+      output.slack_setup_url == "https://abc123.execute-api.us-east-1.amazonaws.com/default/v1/slack/setup",
       output.setup_url == null,
     ])
     error_message = "the setup page should be able to save encrypted parameters under the prefix, and its slash command to run jobs"
@@ -434,9 +508,124 @@ run "default_stage" {
   assert {
     condition = alltrue([
       !nonsensitive(contains(keys(aws_lambda_function.this[0].environment[0].variables), "APP_BASE_PATH")),
-      output.webhook_url == "https://abc123.execute-api.us-east-1.amazonaws.com/webhooks",
+      output.webhook_url == "https://abc123.execute-api.us-east-1.amazonaws.com/default/webhooks",
+      keys(jsondecode(aws_api_gateway_rest_api.this[0].body).paths) == ["/{proxy+}"],
     ])
     error_message = "the $default stage has no base path"
+  }
+}
+
+run "custom_domain" {
+  variables {
+    api_gateway_config = {
+      domain_name     = "github-ops.example.com"
+      certificate_arn = "arn:aws:acm:us-east-1:111122223333:certificate/abc"
+      route53_zone_id = "Z0123456789ABC"
+    }
+    slack_config = { enabled = true, token = "xoxb-1", channel = "C1" }
+  }
+
+  assert {
+    condition = alltrue([
+      aws_api_gateway_domain_name.this[0].domain_name == "github-ops.example.com",
+      aws_api_gateway_domain_name.this[0].regional_certificate_arn == "arn:aws:acm:us-east-1:111122223333:certificate/abc",
+      aws_api_gateway_domain_name.this[0].security_policy == "SecurityPolicy_TLS13_1_2_PFS_PQ_2025_09",
+      aws_api_gateway_domain_name.this[0].endpoint_access_mode == "BASIC",
+      aws_api_gateway_domain_name.this[0].endpoint_configuration[0].types == tolist(["REGIONAL"]),
+      aws_api_gateway_base_path_mapping.this[0].stage_name == "default",
+      aws_api_gateway_base_path_mapping.this[0].base_path == null,
+      aws_api_gateway_rest_api.this[0].disable_execute_api_endpoint == true,
+    ])
+    error_message = "the domain should use the post-quantum tls policy and map to the stage without a base path, with the execute-api endpoint off"
+  }
+
+  assert {
+    condition = alltrue([
+      aws_route53_record.api[0].zone_id == "Z0123456789ABC",
+      aws_route53_record.api[0].name == "github-ops.example.com",
+      aws_route53_record.api[0].type == "A",
+      one(aws_route53_record.api[0].alias).name == "d-xyz789.execute-api.us-east-1.amazonaws.com",
+      one(aws_route53_record.api[0].alias).zone_id == "Z1UJRXOUMOOFQ8",
+    ])
+    error_message = "the zone should get an alias record to the domain's regional endpoint"
+  }
+
+  assert {
+    condition = alltrue([
+      nonsensitive(aws_lambda_function.this[0].environment[0].variables.APP_PUBLIC_URL) == "https://github-ops.example.com/v1",
+      output.api_gateway_endpoint == "https://github-ops.example.com",
+      output.webhook_url == "https://github-ops.example.com/v1/webhooks",
+      output.slack_command_url == "https://github-ops.example.com/v1/slack/commands",
+      output.api_gateway_domain_regional_zone_id == "Z1UJRXOUMOOFQ8",
+    ])
+    error_message = "the urls should be on the custom domain"
+  }
+}
+
+run "custom_domain_without_zone_and_legacy_policy" {
+  variables {
+    api_gateway_config = {
+      domain_name     = "github-ops.example.com"
+      certificate_arn = "arn:aws:acm:us-east-1:111122223333:certificate/abc"
+      security_policy = "TLS_1_2"
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      length(aws_route53_record.api) == 0,
+      aws_api_gateway_domain_name.this[0].security_policy == "TLS_1_2",
+      aws_api_gateway_domain_name.this[0].endpoint_access_mode == null,
+      aws_api_gateway_rest_api.this[0].security_policy == "TLS_1_2",
+      aws_api_gateway_rest_api.this[0].endpoint_access_mode == null,
+    ])
+    error_message = "without a zone there should be no record, and a legacy policy takes no endpoint access mode"
+  }
+}
+
+run "http_api_kept_for_migration" {
+  variables {
+    http_api_enabled = true
+    api_gateway_config = {
+      domain_name     = "github-ops.example.com"
+      certificate_arn = "arn:aws:acm:us-east-1:111122223333:certificate/abc"
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      aws_apigatewayv2_api.this[0].protocol_type == "HTTP",
+      aws_apigatewayv2_stage.this[0].name == "v1",
+      aws_apigatewayv2_route.proxy[0].route_key == "ANY /{proxy+}",
+      aws_apigatewayv2_integration.this[0].payload_format_version == "2.0",
+      aws_lambda_permission.api_gateway[0].statement_id == "AllowExecutionFromAPIGateway",
+      aws_lambda_permission.api_gateway[0].source_arn == "arn:aws:execute-api:us-east-1:111122223333:old456/*/*",
+      aws_lambda_permission.rest_api[0].statement_id != aws_lambda_permission.api_gateway[0].statement_id,
+      output.http_api_endpoint == "https://old456.execute-api.us-east-1.amazonaws.com",
+    ])
+    error_message = "http_api_enabled should keep the previous http api, its stage, route, and permission"
+  }
+
+  assert {
+    condition = alltrue([
+      nonsensitive(aws_lambda_function.this[0].environment[0].variables.APP_BASE_PATH) == "/v1",
+      nonsensitive(aws_lambda_function.this[0].environment[0].variables.APP_PUBLIC_URL) == "https://github-ops.example.com/v1",
+      output.webhook_url == "https://github-ops.example.com/v1/webhooks",
+      aws_api_gateway_base_path_mapping.this[0].api_id == aws_api_gateway_rest_api.this[0].id,
+      keys(jsondecode(aws_api_gateway_rest_api.this[0].body).paths) == ["/v1/{proxy+}"],
+    ])
+    error_message = "both apis should pass the function the same base path, and the urls and the domain should be the rest api's"
+  }
+}
+
+run "strict_endpoint_access" {
+  variables {
+    api_gateway_config = { endpoint_access_mode = "STRICT" }
+  }
+
+  assert {
+    condition     = aws_api_gateway_rest_api.this[0].endpoint_access_mode == "STRICT"
+    error_message = "the endpoint access mode should be configurable"
   }
 }
 
@@ -495,6 +684,7 @@ run "disabled" {
       length(aws_lambda_function.this) == 0,
       length(buildkit_artifact.app) == 0,
       length(aws_ssm_parameter.secret) == 0,
+      length(aws_api_gateway_rest_api.this) == 0,
       length(aws_apigatewayv2_api.this) == 0,
     ])
     error_message = "a disabled module should create nothing"
@@ -640,4 +830,44 @@ run "rejects_bad_report_settings" {
   }
 
   expect_failures = [var.report_config]
+}
+
+run "rejects_domain_without_certificate" {
+  command = plan
+
+  variables {
+    api_gateway_config = { domain_name = "github-ops.example.com" }
+  }
+
+  expect_failures = [var.api_gateway_config]
+}
+
+run "rejects_zone_without_domain" {
+  command = plan
+
+  variables {
+    api_gateway_config = { route53_zone_id = "Z0123456789ABC" }
+  }
+
+  expect_failures = [var.api_gateway_config]
+}
+
+run "rejects_bad_tls_settings" {
+  command = plan
+
+  variables {
+    api_gateway_config = { security_policy = "TLS_1_3", endpoint_access_mode = "OPEN" }
+  }
+
+  expect_failures = [var.api_gateway_config]
+}
+
+run "rejects_app_without_rest_api_support" {
+  command = plan
+
+  variables {
+    app_version = "v1.3.0"
+  }
+
+  expect_failures = [aws_api_gateway_rest_api.this]
 }
