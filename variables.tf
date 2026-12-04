@@ -3,7 +3,7 @@
 variable "app_version" {
   description = "Git tag, branch, or commit of github-ops-app to build. `latest` builds its default branch, which can include breaking changes."
   type        = string
-  default     = "v1.3.0"
+  default     = "v1.4.0"
 
   validation {
     condition     = length(trimspace(var.app_version)) > 0
@@ -392,12 +392,17 @@ variable "slack_setup_config" {
 # ------------------------------------------------------------- api gateway ---
 
 variable "api_gateway_config" {
-  description = "HTTP API that receives GitHub webhooks. With a `stage_name` other than `$default`, every route is under `/<stage_name>`. Requests above the throttling limits get `429`."
+  description = "REST API that receives GitHub webhooks and Slack commands. With a `stage_name` other than `$default`, every route is under `/<stage_name>`; the REST API's own stage is `default`. Requests above the throttling limits get `429`. `domain_name` serves the API at `https://<domain_name>` with `certificate_arn`, an ACM certificate in the API's region, and turns off the `execute-api` endpoint; `route53_zone_id` adds an alias record for it. `security_policy` and `endpoint_access_mode` (`BASIC` or `STRICT`, only for `SecurityPolicy_*` policies) apply to the API and its domain; the default policy negotiates hybrid post-quantum key exchange."
   type = object({
     enabled                = optional(bool, true)
     stage_name             = optional(string, "v1")
     throttling_burst_limit = optional(number, 100)
     throttling_rate_limit  = optional(number, 50)
+    domain_name            = optional(string, "")
+    certificate_arn        = optional(string, "")
+    route53_zone_id        = optional(string, "")
+    security_policy        = optional(string, "SecurityPolicy_TLS13_1_2_PFS_PQ_2025_09")
+    endpoint_access_mode   = optional(string, "BASIC")
   })
   default = {}
 
@@ -410,4 +415,40 @@ variable "api_gateway_config" {
     condition     = var.api_gateway_config.throttling_burst_limit >= 0 && var.api_gateway_config.throttling_rate_limit >= 0
     error_message = "API Gateway throttling limits must not be negative."
   }
+
+  validation {
+    condition     = var.api_gateway_config.domain_name == "" || can(regex("^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,63}$", var.api_gateway_config.domain_name))
+    error_message = "api_gateway_config.domain_name must be a lowercase host name, such as github-ops.example.com."
+  }
+
+  validation {
+    condition     = (var.api_gateway_config.domain_name == "") == (var.api_gateway_config.certificate_arn == "")
+    error_message = "api_gateway_config.domain_name and certificate_arn must be set together."
+  }
+
+  validation {
+    condition     = var.api_gateway_config.certificate_arn == "" || can(regex("^arn:aws[a-z-]*:acm:", var.api_gateway_config.certificate_arn))
+    error_message = "api_gateway_config.certificate_arn must be an ACM certificate ARN."
+  }
+
+  validation {
+    condition     = var.api_gateway_config.route53_zone_id == "" || var.api_gateway_config.domain_name != ""
+    error_message = "api_gateway_config.route53_zone_id requires domain_name."
+  }
+
+  validation {
+    condition     = can(regex("^(TLS_1_0|TLS_1_2|SecurityPolicy_[A-Za-z0-9_]+)$", var.api_gateway_config.security_policy))
+    error_message = "api_gateway_config.security_policy must be an API Gateway security policy, such as SecurityPolicy_TLS13_1_2_PFS_PQ_2025_09."
+  }
+
+  validation {
+    condition     = contains(["BASIC", "STRICT"], var.api_gateway_config.endpoint_access_mode)
+    error_message = "api_gateway_config.endpoint_access_mode must be BASIC or STRICT."
+  }
+}
+
+variable "http_api_enabled" {
+  description = "Keep the HTTP API of module versions before v2 at its old URL (the `http_api_endpoint` output) next to the REST API, while the GitHub App's webhook URL and Slack's request URLs move to the new one. Set it on the first apply after upgrading, and turn it off once nothing calls the old URL, which removes the HTTP API."
+  type        = bool
+  default     = false
 }
