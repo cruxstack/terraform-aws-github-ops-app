@@ -27,8 +27,18 @@ locals {
   saves_credentials = local.installer_enabled || local.slack_setup_enabled
 
   reports_daily        = var.report_config.repeat == "daily"
-  report_state_prefix  = var.report_config.state_parameter_prefix != "" ? var.report_config.state_parameter_prefix : "${local.ssm_parameter_prefix}state/"
   security_alerts_rate = coalesce(var.security_alerts_schedule.schedule_expression, local.reports_daily ? "rate(1 hour)" : "rate(24 hours)")
+
+  member_policy_enabled = length(var.member_policy_config.prohibited_key_types) > 0 || var.member_policy_config.name != "off"
+  # the app messages members only through slack
+  member_policy_notifies = local.member_policy_enabled && local.slack_enabled && var.member_policy_config.notify_members
+  member_policy_grace    = local.member_policy_enabled && var.member_policy_config.name_grace_days > 0
+
+  # daily reports remember what they last posted, member policy messages whom
+  # they told, and name grace periods when each began; the app refuses a
+  # state prefix that nothing uses
+  keeps_state  = local.reports_daily || local.member_policy_notifies || local.member_policy_grace
+  state_prefix = var.report_config.state_parameter_prefix != "" ? var.report_config.state_parameter_prefix : "${local.ssm_parameter_prefix}state/"
 
   # built from its parts, since the function's own arn would make its role
   # policy depend on it
@@ -189,12 +199,23 @@ locals {
       { APP_SLACK_SETUP_ENABLED = "true" },
       var.slack_setup_config.app_name != "" ? { APP_SLACK_APP_NAME = var.slack_setup_config.app_name } : {},
     ) : {},
+    local.member_policy_enabled ? merge(
+      { APP_MEMBER_POLICY_ENFORCE = tostring(var.member_policy_config.enforce) },
+      length(var.member_policy_config.prohibited_key_types) > 0 ? {
+        APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES = join(",", var.member_policy_config.prohibited_key_types)
+      } : {},
+      var.member_policy_config.name != "off" ? { APP_MEMBER_POLICY_NAME = var.member_policy_config.name } : {},
+      local.member_policy_grace ? { APP_MEMBER_POLICY_NAME_GRACE_DAYS = tostring(var.member_policy_config.name_grace_days) } : {},
+      # set without slack, the app refuses it
+      local.slack_enabled ? { APP_MEMBER_POLICY_NOTIFY_MEMBERS = tostring(var.member_policy_config.notify_members) } : {},
+      var.member_policy_config.slack_footer_note != "" ? { APP_SLACK_FOOTER_NOTE_MEMBER_POLICY = var.member_policy_config.slack_footer_note } : {},
+    ) : {},
     local.reports_daily ? {
       APP_REPORT_REPEAT     = "daily"
       APP_REPORT_DAILY_TIME = var.report_config.daily_time
       APP_REPORT_TIMEZONE   = var.report_config.timezone
-      APP_STATE_SSM_PREFIX  = local.report_state_prefix
     } : {},
+    local.keeps_state ? { APP_STATE_SSM_PREFIX = local.state_prefix } : {},
     local.credential_store_environment,
     local.github_credentials_environment,
     local.slack_saved_credential_arns,
@@ -307,6 +328,14 @@ resource "aws_lambda_function" "this" {
     precondition {
       condition     = !local.slack_setup_enabled || local.slack_saved_credentials
       error_message = "slack_setup_config.enabled requires slack_config.enabled with an empty token, so the function reads what the setup page saves."
+    }
+    precondition {
+      condition     = !local.member_policy_enabled || local.okta_enabled
+      error_message = "member_policy_config requires okta_config.enabled, since the okta sync enforces it."
+    }
+    precondition {
+      condition     = !local.member_policy_enabled || !can(regex("^v(0|1\\.[0-4])\\.", var.app_version))
+      error_message = "member_policy_config needs github-ops-app v1.5.0 or later; app_version is ${var.app_version}."
     }
   }
 
@@ -735,18 +764,18 @@ data "aws_iam_policy_document" "this" {
     }
   }
 
-  # daily reports remember what each report last posted
+  # what the app remembers between runs: see keeps_state
   dynamic "statement" {
-    for_each = local.reports_daily ? [1] : []
+    for_each = local.keeps_state ? [1] : []
 
     content {
-      sid    = "ReportState"
+      sid    = "AppState"
       effect = "Allow"
       actions = [
         "ssm:GetParameter",
         "ssm:PutParameter",
       ]
-      resources = ["arn:${local.aws_partition}:ssm:${local.aws_region_name}:${local.aws_account_id}:parameter${local.report_state_prefix}*"]
+      resources = ["arn:${local.aws_partition}:ssm:${local.aws_region_name}:${local.aws_account_id}:parameter${local.state_prefix}*"]
     }
   }
 

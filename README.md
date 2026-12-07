@@ -9,6 +9,9 @@ EventBridge schedules for its periodic jobs.
 
 - **Okta group sync** - Sync Okta group members to GitHub teams on a schedule
   and after someone changes a team outside Okta
+- **Member policy** - Keep members out of synced teams while their SSH keys
+  are of a prohibited type or their GitHub profile lacks their name, and tell
+  each one in Slack how to fix it
 - **PR compliance monitoring** - Report PRs merged without the reviews and
   status checks their branch requires
 - **Security alerts monitoring** - Report stale Dependabot, code scanning, and
@@ -193,6 +196,39 @@ from the last one posted, and otherwise once a day, at the first run after
 what each report last posted as String parameters under the
 `report_state_parameter_prefix` output, and may read and write only those.
 
+### Member Policy
+
+A member policy, which needs `okta_config` and github-ops-app v1.5.0 or later,
+sets what group members' GitHub accounts must meet to be synced to teams:
+
+```hcl
+  member_policy_config = {
+    prohibited_key_types = ["ed25519", "rsa-2048"]
+    name                 = "present"
+  }
+```
+
+`prohibited_key_types` takes the types of `ssh-keygen -t`: `dsa`, `rsa`,
+`ecdsa`, `ecdsa-sk`, `ed25519`, and `ed25519-sk`. A size limits a type to keys
+of that size or smaller, so `rsa-2048` prohibits RSA keys of 2048 bits or
+fewer. Both the keys members push with and the keys they sign commits with
+are checked; GPG keys aren't. `name` sets what the GitHub profile name must
+have: `present`, a first and a last name; `last-name`, the Okta last name; or
+`full-name`, the Okta first name or nickname, and last name.
+
+Members who fail the policy are kept out of every synced team, and added back
+at the first sync after they fix their account; with `enforce = false` they
+are only reported. `name_grace_days` gives members whose only problem is their
+name that many days to fix it. With Slack, each member who fails it gets a
+direct message, unless `notify_members` is false, with `slack_footer_note`
+added; the Slack app needs the `users:read` and `users:read.email` scopes to
+find them, so an app installed before v1.5.0 must be reinstalled. See
+[github-ops-app's member policy](https://github.com/cruxstack/github-ops-app#member-policy)
+for the details.
+
+Messages and grace periods keep state under the
+`report_state_parameter_prefix` output, as daily reports do.
+
 ### Custom Domain and TLS
 
 The API is a regional REST API whose TLS security policy defaults to
@@ -257,7 +293,7 @@ for more details on these variables.
 | Name                           | Description                                                                                                  | Type           | Default                                             | Required |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------ | -------------- | --------------------------------------------------- | -------- |
 | `github_app_config`            | GitHub App: `org`, `app_id`, `private_key`, `installation_id`, `webhook_secret`, `base_url` (sensitive)      | `object`       | n/a                                                 | yes      |
-| `app_version`                  | git tag, branch, or commit of github-ops-app to build, v1.4.0 or later; `latest` builds its default branch   | `string`       | `"v1.4.0"`                                          | no       |
+| `app_version`                  | git tag, branch, or commit of github-ops-app to build, v1.4.0 or later; `latest` builds its default branch   | `string`       | `"v1.5.0"`                                          | no       |
 | `app_repo`                     | git URL of the github-ops-app source                                                                         | `string`       | `"https://github.com/cruxstack/github-ops-app.git"` | no       |
 | `app_force_rebuild_id`         | change to force a rebuild of the function's code                                                             | `string`       | `""`                                                | no       |
 | `log_level`                    | `debug`, `info`, `warn`, or `error`                                                                          | `string`       | `"info"`                                            | no       |
@@ -267,6 +303,7 @@ for more details on these variables.
 | `admin_token_config`           | `enabled`, `token` (generated if empty, at least 16 characters) (sensitive)                                  | `object`       | `{}`                                                | no       |
 | `okta_config`                  | Okta group sync; see [below](#okta-sync-rules) (sensitive)                                                   | `object`       | `{}`                                                | no       |
 | `okta_sync_schedule`           | `enabled`, `schedule_expression` (default `rate(1 hour)`)                                                    | `object`       | `{}`                                                | no       |
+| `member_policy_config`         | `prohibited_key_types`, `name`, `enforce`, `name_grace_days`; see [above](#member-policy)                    | `object`       | `{}`                                                | no       |
 | `pr_compliance_config`         | `enabled`, `monitored_branches` (names or globs), `slack_footer_note`                                        | `object`       | `{}`                                                | no       |
 | `security_alerts_config`       | `enabled`, `min_age_days` (`30`), `min_severity` (`high`), `include_archived_repos` (`false`)                | `object`       | `{}`                                                | no       |
 | `security_alerts_schedule`     | `enabled`, `schedule_expression` (default `rate(1 hour)` with daily reports, else `rate(24 hours)`)          | `object`       | `{}`                                                | no       |
@@ -319,7 +356,7 @@ for what each does.
 | `setup_url`                               | URL of the GitHub App installer, when enabled                                |
 | `slack_setup_url`                         | URL of the Slack setup page, when enabled                                    |
 | `slack_command_url`                       | request URL of the slash command, for a Slack app's manifest                 |
-| `report_state_parameter_prefix`           | SSM path of the daily reports' state, when `report_config.repeat` is `daily` |
+| `report_state_parameter_prefix`           | SSM path of the state of daily reports and the member policy, if any         |
 | `public_url`                              | base URL of the app's routes, including the `stage_name` path                |
 | `admin_token`                             | token for the `/server/*` and `/scheduled/*` endpoints (sensitive)           |
 | `ssm_parameter_prefix`                    | SSM path of the secrets and the installer's credentials                      |

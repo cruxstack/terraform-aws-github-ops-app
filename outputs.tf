@@ -126,8 +126,8 @@ output "ssm_parameter_prefix" {
 }
 
 output "report_state_parameter_prefix" {
-  description = "SSM path where daily reports keep what they last posted, when report_config.repeat is daily"
-  value       = local.enabled && local.reports_daily ? local.report_state_prefix : null
+  description = "SSM path where the function keeps state between runs, for daily reports, member policy messages, and name grace periods; null when it keeps none"
+  value       = local.enabled && local.keeps_state ? local.state_prefix : null
 }
 
 output "ssm_parameter_arns" {
