@@ -47,27 +47,42 @@ output "cloudwatch_log_group_arn" {
 # ------------------------------------------------------------- api gateway ---
 
 output "api_gateway_id" {
-  description = "ID of the API Gateway HTTP API"
-  value       = try(aws_apigatewayv2_api.this[0].id, null)
+  description = "ID of the API Gateway REST API"
+  value       = try(aws_api_gateway_rest_api.this[0].id, null)
 }
 
 output "api_gateway_arn" {
-  description = "ARN of the API Gateway HTTP API"
-  value       = try(aws_apigatewayv2_api.this[0].arn, null)
+  description = "ARN of the API Gateway REST API"
+  value       = try(aws_api_gateway_rest_api.this[0].arn, null)
 }
 
 output "api_gateway_endpoint" {
-  description = "Base URL of the API Gateway, without the stage"
-  value       = try(aws_apigatewayv2_api.this[0].api_endpoint, null)
+  description = "Base URL of the REST API: the custom domain's URL, or else the stage's invoke URL; without the stage_name path"
+  value       = local.api_enabled ? local.api_url : null
 }
 
 output "api_gateway_execution_arn" {
-  description = "Execution ARN of the API Gateway HTTP API"
-  value       = try(aws_apigatewayv2_api.this[0].execution_arn, null)
+  description = "Execution ARN of the API Gateway REST API"
+  value       = try(aws_api_gateway_rest_api.this[0].execution_arn, null)
+}
+
+output "api_gateway_domain_regional_domain_name" {
+  description = "Target of a DNS alias or CNAME record for the custom domain, when api_gateway_config.domain_name is set"
+  value       = try(aws_api_gateway_domain_name.this[0].regional_domain_name, null)
+}
+
+output "api_gateway_domain_regional_zone_id" {
+  description = "Hosted zone ID of a DNS alias record for the custom domain, when api_gateway_config.domain_name is set"
+  value       = try(aws_api_gateway_domain_name.this[0].regional_zone_id, null)
+}
+
+output "http_api_endpoint" {
+  description = "Base URL of the previous HTTP API, without its stage, while http_api_enabled is true"
+  value       = try(aws_apigatewayv2_api.this[0].api_endpoint, null)
 }
 
 output "public_url" {
-  description = "Base URL of the app's routes, including the stage"
+  description = "Base URL of the app's routes on the REST API, including the stage_name path"
   value       = local.public_url != "" ? local.public_url : null
 }
 

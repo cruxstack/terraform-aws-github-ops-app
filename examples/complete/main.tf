@@ -12,7 +12,7 @@ module "github_ops_app" {
   name        = "github-ops"
 
   # github-ops-app release to build
-  app_version = "v1.3.0"
+  app_version = "v1.4.0"
 
   # github app (required); the installation is looked up from the org, and a
   # webhook secret is generated when none is given
@@ -105,9 +105,18 @@ module "github_ops_app" {
     timeout      = 600
   }
 
+  # rest api on a custom domain, with a post-quantum tls policy by default;
+  # without a zone id, point the domain at the api_gateway_domain_* outputs
   api_gateway_config = {
-    stage_name = "$default"
+    stage_name      = "$default"
+    domain_name     = var.api_domain_name
+    certificate_arn = var.api_certificate_arn
+    route53_zone_id = var.api_route53_zone_id
   }
+
+  # when upgrading from v1: keep the old http api until the github app's
+  # webhook url and slack's request urls use the new ones, then remove this
+  # http_api_enabled = true
 }
 
 # ---------------------------------------------------------------- variables ---
@@ -180,11 +189,32 @@ variable "slack_channel_security_alerts" {
   default     = ""
 }
 
+variable "api_domain_name" {
+  type        = string
+  description = "Host name of the API, such as github-ops.example.com"
+}
+
+variable "api_certificate_arn" {
+  type        = string
+  description = "ARN of an ACM certificate for api_domain_name, in the API's region"
+}
+
+variable "api_route53_zone_id" {
+  type        = string
+  description = "Route 53 hosted zone ID for an alias record to the API; empty to manage DNS elsewhere"
+  default     = ""
+}
+
 # ------------------------------------------------------------------ outputs ---
 
 output "webhook_url" {
   description = "Webhook URL to set in the GitHub App's settings"
   value       = module.github_ops_app.webhook_url
+}
+
+output "slack_command_url" {
+  description = "Request URL of the Slack slash command"
+  value       = module.github_ops_app.slack_command_url
 }
 
 output "webhook_secret" {

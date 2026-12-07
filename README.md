@@ -2,8 +2,8 @@
 
 Terraform module that deploys
 [github-ops-app](https://github.com/cruxstack/github-ops-app) to AWS Lambda,
-with an API Gateway HTTP API for GitHub webhooks and EventBridge schedules for
-its periodic jobs.
+with an API Gateway REST API for GitHub webhooks and Slack commands, and
+EventBridge schedules for its periodic jobs.
 
 ## Features
 
@@ -24,6 +24,8 @@ its periodic jobs.
   security alerts report on demand
 - **Daily reports** - Run the checks hourly, and post a report when it changes
   and otherwise once a day
+- **Post-quantum TLS** - The API negotiates hybrid post-quantum key exchange
+  (X25519MLKEM768), optionally on a custom domain
 
 ## Requirements
 
@@ -191,6 +193,37 @@ from the last one posted, and otherwise once a day, at the first run after
 what each report last posted as String parameters under the
 `report_state_parameter_prefix` output, and may read and write only those.
 
+### Custom Domain and TLS
+
+The API is a regional REST API whose TLS security policy defaults to
+`SecurityPolicy_TLS13_1_2_PFS_PQ_2025_09`: TLS 1.3 and 1.2 with forward
+secrecy, and hybrid post-quantum key exchange (X25519MLKEM768) for clients
+that offer it. An API Gateway HTTP API can't use it. To serve the API on your
+own host name:
+
+```hcl
+  api_gateway_config = {
+    domain_name     = "github-ops.example.com"
+    certificate_arn = "arn:aws:acm:us-east-1:111122223333:certificate/..."
+    route53_zone_id = "Z0123456789ABC"
+  }
+```
+
+The certificate must be an ACM certificate in the API's region. The domain
+uses the same security policy, is mapped to the API without a base path, and
+the `execute-api` endpoint is turned off, so every client goes through the
+domain. With `route53_zone_id`, the module adds an alias record; without it,
+point the domain at the `api_gateway_domain_regional_domain_name` and
+`api_gateway_domain_regional_zone_id` outputs yourself.
+
+`security_policy` and `endpoint_access_mode` (`BASIC` by default, or `STRICT`)
+apply to the API and the domain. See
+[API Gateway security policies](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-security-policies.html).
+
+REST API access logs need the region's API Gateway account settings to name a
+CloudWatch Logs role (the `aws_api_gateway_account` resource). It is set once
+per account and region; without it, creating the stage fails.
+
 ### Secrets
 
 Each secret the module passes to the function (the GitHub App private key,
@@ -224,7 +257,7 @@ for more details on these variables.
 | Name                           | Description                                                                                                  | Type           | Default                                             | Required |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------ | -------------- | --------------------------------------------------- | -------- |
 | `github_app_config`            | GitHub App: `org`, `app_id`, `private_key`, `installation_id`, `webhook_secret`, `base_url` (sensitive)      | `object`       | n/a                                                 | yes      |
-| `app_version`                  | git tag, branch, or commit of github-ops-app to build; `latest` builds its default branch                    | `string`       | `"v1.3.0"`                                          | no       |
+| `app_version`                  | git tag, branch, or commit of github-ops-app to build, v1.4.0 or later; `latest` builds its default branch   | `string`       | `"v1.4.0"`                                          | no       |
 | `app_repo`                     | git URL of the github-ops-app source                                                                         | `string`       | `"https://github.com/cruxstack/github-ops-app.git"` | no       |
 | `app_force_rebuild_id`         | change to force a rebuild of the function's code                                                             | `string`       | `""`                                                | no       |
 | `log_level`                    | `debug`, `info`, `warn`, or `error`                                                                          | `string`       | `"info"`                                            | no       |
@@ -240,7 +273,8 @@ for more details on these variables.
 | `report_config`                | `repeat` (`every-run` or `daily`), `daily_time` (`09:00`), `timezone` (`UTC`), `state_parameter_prefix`      | `object`       | `{}`                                                | no       |
 | `slack_config`                 | `enabled`, `token`, `signing_secret`, `channel`, `channel_*`, `command`, `command_allowed_users` (sensitive) | `object`       | `{}`                                                | no       |
 | `slack_setup_config`           | `enabled`: serve the Slack setup page at `/slack/setup`; `app_name`                                          | `object`       | `{}`                                                | no       |
-| `api_gateway_config`           | `enabled`, `stage_name` (default `v1`), `throttling_burst_limit`, `throttling_rate_limit`                    | `object`       | `{}`                                                | no       |
+| `api_gateway_config`           | `enabled`, `stage_name` (path prefix, `v1`), throttling, domain, TLS; see [above](#custom-domain-and-tls)    | `object`       | `{}`                                                | no       |
+| `http_api_enabled`             | keep the HTTP API of v1 at its old URL while callers move; see [Upgrading to v2](#upgrading-to-v2)           | `bool`         | `false`                                             | no       |
 | `lambda_config`                | `memory_size` (256), `timeout` (600), `architecture` (`arm64`), `reserved_concurrent_executions`             | `object`       | `{}`                                                | no       |
 | `lambda_log_retention_days`    | days to keep the function's and API's logs                                                                   | `number`       | `30`                                                | no       |
 | `lambda_environment_variables` | more environment variables for the function; they override the module's                                      | `map(string)`  | `{}`                                                | no       |
@@ -278,34 +312,37 @@ for what each does.
 
 ## Outputs
 
-| Name                                    | Description                                                                  |
-| --------------------------------------- | ---------------------------------------------------------------------------- |
-| `webhook_url`                           | webhook URL to set in the GitHub App's settings                              |
-| `webhook_secret`                        | webhook secret to set in the GitHub App (sensitive); null with the installer |
-| `setup_url`                             | URL of the GitHub App installer, when enabled                                |
-| `slack_setup_url`                       | URL of the Slack setup page, when enabled                                    |
-| `slack_command_url`                     | request URL of the slash command, for a Slack app's manifest                 |
-| `report_state_parameter_prefix`         | SSM path of the daily reports' state, when `report_config.repeat` is `daily` |
-| `public_url`                            | base URL of the app's routes, including the stage                            |
-| `admin_token`                           | token for the `/server/*` and `/scheduled/*` endpoints (sensitive)           |
-| `ssm_parameter_prefix`                  | SSM path of the secrets and the installer's credentials                      |
-| `ssm_parameter_arns`                    | ARNs of the secret parameters the module manages, by name                    |
-| `lambda_function_arn`                   | ARN of the Lambda function                                                   |
-| `lambda_function_name`                  | name of the Lambda function                                                  |
-| `lambda_function_qualified_arn`         | qualified ARN of the Lambda function                                         |
-| `lambda_function_invoke_arn`            | invoke ARN of the Lambda function                                            |
-| `lambda_role_arn`                       | ARN of the function's IAM role                                               |
-| `lambda_role_name`                      | name of the function's IAM role                                              |
-| `cloudwatch_log_group_name`             | name of the function's log group                                             |
-| `cloudwatch_log_group_arn`              | ARN of the function's log group                                              |
-| `api_gateway_id`                        | ID of the HTTP API                                                           |
-| `api_gateway_arn`                       | ARN of the HTTP API                                                          |
-| `api_gateway_endpoint`                  | base URL of the HTTP API, without the stage                                  |
-| `api_gateway_execution_arn`             | execution ARN of the HTTP API                                                |
-| `eventbridge_rule_arn`                  | ARN of the Okta sync schedule, if enabled                                    |
-| `eventbridge_rule_name`                 | name of the Okta sync schedule, if enabled                                   |
-| `eventbridge_security_alerts_rule_arn`  | ARN of the security alerts schedule, if enabled                              |
-| `eventbridge_security_alerts_rule_name` | name of the security alerts schedule, if enabled                             |
+| Name                                      | Description                                                                  |
+| ----------------------------------------- | ---------------------------------------------------------------------------- |
+| `webhook_url`                             | webhook URL to set in the GitHub App's settings                              |
+| `webhook_secret`                          | webhook secret to set in the GitHub App (sensitive); null with the installer |
+| `setup_url`                               | URL of the GitHub App installer, when enabled                                |
+| `slack_setup_url`                         | URL of the Slack setup page, when enabled                                    |
+| `slack_command_url`                       | request URL of the slash command, for a Slack app's manifest                 |
+| `report_state_parameter_prefix`           | SSM path of the daily reports' state, when `report_config.repeat` is `daily` |
+| `public_url`                              | base URL of the app's routes, including the `stage_name` path                |
+| `admin_token`                             | token for the `/server/*` and `/scheduled/*` endpoints (sensitive)           |
+| `ssm_parameter_prefix`                    | SSM path of the secrets and the installer's credentials                      |
+| `ssm_parameter_arns`                      | ARNs of the secret parameters the module manages, by name                    |
+| `lambda_function_arn`                     | ARN of the Lambda function                                                   |
+| `lambda_function_name`                    | name of the Lambda function                                                  |
+| `lambda_function_qualified_arn`           | qualified ARN of the Lambda function                                         |
+| `lambda_function_invoke_arn`              | invoke ARN of the Lambda function                                            |
+| `lambda_role_arn`                         | ARN of the function's IAM role                                               |
+| `lambda_role_name`                        | name of the function's IAM role                                              |
+| `cloudwatch_log_group_name`               | name of the function's log group                                             |
+| `cloudwatch_log_group_arn`                | ARN of the function's log group                                              |
+| `api_gateway_id`                          | ID of the REST API                                                           |
+| `api_gateway_arn`                         | ARN of the REST API                                                          |
+| `api_gateway_endpoint`                    | the custom domain's URL, or the stage's invoke URL; without `stage_name`     |
+| `api_gateway_execution_arn`               | execution ARN of the REST API                                                |
+| `api_gateway_domain_regional_domain_name` | target of a DNS record for the custom domain, when set                       |
+| `api_gateway_domain_regional_zone_id`     | hosted zone ID of a DNS alias record for the custom domain, when set         |
+| `http_api_endpoint`                       | base URL of v1's HTTP API, without its stage, while `http_api_enabled`       |
+| `eventbridge_rule_arn`                    | ARN of the Okta sync schedule, if enabled                                    |
+| `eventbridge_rule_name`                   | name of the Okta sync schedule, if enabled                                   |
+| `eventbridge_security_alerts_rule_arn`    | ARN of the security alerts schedule, if enabled                              |
+| `eventbridge_security_alerts_rule_name`   | name of the security alerts schedule, if enabled                             |
 
 ## Architecture
 
@@ -318,7 +355,7 @@ for what each does.
                                              v
 +------------------+              +----------+---------+     +-------------+
 |   EventBridge    |              |    API Gateway     |     |     SSM     |
-|   schedules      |              |    HTTP API        |     |   secrets   |
+|   schedules      |              |    REST API        |     |   secrets   |
 +--------+---------+              +----------+---------+     +------+------+
          |                                   |                      |
          |  {"action": "okta-sync"}          |  /webhooks           |
@@ -339,6 +376,47 @@ for what each does.
    |     API     | |     API     | |     API     |
    +-------------+ +-------------+ +-------------+
 ```
+
+## Upgrading to v2
+
+v2 replaces the API Gateway HTTP API with a REST API, which can use a TLS
+policy with post-quantum key exchange. The REST API has a new URL, and it
+needs github-ops-app v1.4.0 or later, which accepts its events; a pinned
+`app_version` before v1.4.0 fails the plan. Its access logs also need the
+region's API Gateway CloudWatch Logs role; see
+[Custom Domain and TLS](#custom-domain-and-tls).
+
+Applying v2 as is removes the HTTP API, and GitHub and Slack keep calling its
+URL until you change them. To move without a gap:
+
+1. Upgrade with `http_api_enabled = true`, and a custom domain if you want
+   one, and apply. The REST API is added next to the HTTP API, which keeps its
+   URL; both reach the same function. The URL outputs (`webhook_url`,
+   `slack_command_url`, `setup_url`, `slack_setup_url`, `public_url`) now
+   point to the REST API, and `http_api_endpoint` is the old base URL.
+2. Move every caller to the new URLs:
+   - the GitHub App's webhook URL, in its settings, to `webhook_url`
+   - the Slack app's slash command request URL to `slack_command_url`, and
+     for an app from the setup page, its OAuth redirect URL to
+     `<public_url>/slack/oauth/callback`
+   - anything that calls `/server/*` or `/scheduled/*` with the admin token
+3. Check that GitHub's recent deliveries and the slash command reach the new
+   URL; the REST API's requests are in the `/aws/apigateway/<id>` log group.
+4. Set `http_api_enabled = false`, or remove it, and apply. The HTTP API is
+   removed.
+
+Other changes:
+
+- `stage_name` is now a path prefix: the REST API's resources are under
+  `/<stage_name>`, as the HTTP API's stage put them, so paths stay the same.
+  The REST API's own stage is `default`, which is in the `execute-api` URL
+  but not in a custom domain's.
+- The `api_gateway_*` outputs describe the REST API. `api_gateway_endpoint`
+  is the custom domain's URL, or else the stage's invoke URL, which ends in
+  `/default`.
+- Request bodies reach the function base64-encoded (binary media type `*/*`);
+  the app decodes them.
+- Access logs keep their keys; `routeKey` holds the REST API's resource path.
 
 ## Upgrading to v1
 
