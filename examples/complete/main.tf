@@ -12,7 +12,7 @@ module "github_ops_app" {
   name        = "github-ops"
 
   # github-ops-app release to build
-  app_version = "v1.4.0"
+  app_version = "v1.5.0"
 
   # github app (required); the installation is looked up from the org, and a
   # webhook secret is generated when none is given
@@ -56,6 +56,13 @@ module "github_ops_app" {
   okta_sync_schedule = {
     enabled             = true
     schedule_expression = "rate(1 hour)"
+  }
+
+  # keep members out of synced teams until they replace ed25519 and small rsa
+  # ssh keys and put their name on their github profile
+  member_policy_config = {
+    prohibited_key_types = ["ed25519", "rsa-2048"]
+    name                 = "present"
   }
 
   # pr compliance monitoring

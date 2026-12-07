@@ -107,7 +107,7 @@ run "defaults" {
 
   assert {
     condition = alltrue([
-      buildkit_artifact.app[0].build_args.APP_VERSION == "v1.4.0",
+      buildkit_artifact.app[0].build_args.APP_VERSION == "v1.5.0",
       buildkit_artifact.app[0].build_args.GOARCH == "arm64",
       buildkit_artifact.app[0].artifact_dst_path == "./dist/test/package.zip",
     ])
@@ -417,7 +417,7 @@ run "slack_commands_and_daily_reports" {
   assert {
     condition = anytrue([
       for s in data.aws_iam_policy_document.this[0].statement :
-      s.sid == "ReportState" && toset(s.actions) == toset(["ssm:GetParameter", "ssm:PutParameter"]) && toset(s.resources) == toset(["arn:aws:ssm:us-east-1:111122223333:parameter/test/state/*"])
+      s.sid == "AppState" && toset(s.actions) == toset(["ssm:GetParameter", "ssm:PutParameter"]) && toset(s.resources) == toset(["arn:aws:ssm:us-east-1:111122223333:parameter/test/state/*"])
     ])
     error_message = "daily reports should read and write parameters under the state prefix only"
   }
@@ -430,6 +430,120 @@ run "slack_commands_and_daily_reports" {
       output.report_state_parameter_prefix == "/test/state/",
     ])
     error_message = "with daily reports, both schedules should run hourly by default"
+  }
+}
+
+run "member_policy" {
+  variables {
+    okta_config = {
+      enabled     = true
+      domain      = "acme.okta.com"
+      client_id   = "client"
+      private_key = "okta-key"
+      sync_rules  = [{ okta_group_name = "Engineering", github_team_name = "eng" }]
+    }
+    slack_config = {
+      enabled = true
+      token   = "xoxb-1"
+      channel = "C1"
+    }
+    member_policy_config = {
+      prohibited_key_types = ["ed25519", "rsa-2048"]
+      name                 = "present"
+    }
+  }
+
+  assert {
+    condition = nonsensitive(alltrue([
+      aws_lambda_function.this[0].environment[0].variables.APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES == "ed25519,rsa-2048",
+      aws_lambda_function.this[0].environment[0].variables.APP_MEMBER_POLICY_NAME == "present",
+      aws_lambda_function.this[0].environment[0].variables.APP_MEMBER_POLICY_ENFORCE == "true",
+      aws_lambda_function.this[0].environment[0].variables.APP_MEMBER_POLICY_NOTIFY_MEMBERS == "true",
+      aws_lambda_function.this[0].environment[0].variables.APP_STATE_SSM_PREFIX == "/test/state/",
+      !contains(keys(aws_lambda_function.this[0].environment[0].variables), "APP_MEMBER_POLICY_NAME_GRACE_DAYS"),
+      !contains(keys(aws_lambda_function.this[0].environment[0].variables), "APP_SLACK_FOOTER_NOTE_MEMBER_POLICY"),
+      !contains(keys(aws_lambda_function.this[0].environment[0].variables), "APP_REPORT_REPEAT"),
+    ]))
+    error_message = "the member policy should reach the function, with a state prefix so each member is told once"
+  }
+
+  assert {
+    condition = alltrue([
+      anytrue([
+        for s in data.aws_iam_policy_document.this[0].statement :
+        s.sid == "AppState" && toset(s.actions) == toset(["ssm:GetParameter", "ssm:PutParameter"]) && toset(s.resources) == toset(["arn:aws:ssm:us-east-1:111122223333:parameter/test/state/*"])
+      ]),
+      output.report_state_parameter_prefix == "/test/state/",
+    ])
+    error_message = "member policy messages should read and write parameters under the state prefix"
+  }
+}
+
+run "member_policy_without_slack" {
+  variables {
+    okta_config = {
+      enabled     = true
+      domain      = "acme.okta.com"
+      client_id   = "client"
+      private_key = "okta-key"
+      sync_rules  = [{ okta_group_name = "Engineering", github_team_name = "eng" }]
+    }
+    member_policy_config = {
+      name    = "last-name"
+      enforce = false
+    }
+  }
+
+  assert {
+    condition = nonsensitive(alltrue([
+      aws_lambda_function.this[0].environment[0].variables.APP_MEMBER_POLICY_NAME == "last-name",
+      aws_lambda_function.this[0].environment[0].variables.APP_MEMBER_POLICY_ENFORCE == "false",
+      !contains(keys(aws_lambda_function.this[0].environment[0].variables), "APP_MEMBER_POLICY_PROHIBITED_KEY_TYPES"),
+      !contains(keys(aws_lambda_function.this[0].environment[0].variables), "APP_MEMBER_POLICY_NOTIFY_MEMBERS"),
+      !contains(keys(aws_lambda_function.this[0].environment[0].variables), "APP_STATE_SSM_PREFIX"),
+    ]))
+    error_message = "without slack, the policy should neither set notifications, which the app refuses, nor a state prefix, which nothing would use"
+  }
+
+  assert {
+    condition = alltrue([
+      !anytrue([for s in data.aws_iam_policy_document.this[0].statement : s.sid == "AppState"]),
+      output.report_state_parameter_prefix == null,
+    ])
+    error_message = "a function that keeps no state should get no state permissions"
+  }
+}
+
+run "member_policy_grace_period" {
+  variables {
+    okta_config = {
+      enabled     = true
+      domain      = "acme.okta.com"
+      client_id   = "client"
+      private_key = "okta-key"
+      sync_rules  = [{ okta_group_name = "Engineering", github_team_name = "eng" }]
+    }
+    slack_config = {
+      enabled = true
+      token   = "xoxb-1"
+      channel = "C1"
+    }
+    member_policy_config = {
+      name              = "full-name"
+      name_grace_days   = 7
+      notify_members    = false
+      slack_footer_note = "_see the policy_"
+    }
+  }
+
+  assert {
+    condition = nonsensitive(alltrue([
+      aws_lambda_function.this[0].environment[0].variables.APP_MEMBER_POLICY_NAME_GRACE_DAYS == "7",
+      aws_lambda_function.this[0].environment[0].variables.APP_MEMBER_POLICY_NOTIFY_MEMBERS == "false",
+      aws_lambda_function.this[0].environment[0].variables.APP_SLACK_FOOTER_NOTE_MEMBER_POLICY == "_see the policy_",
+      aws_lambda_function.this[0].environment[0].variables.APP_STATE_SSM_PREFIX == "/test/state/",
+    ]))
+    error_message = "a name grace period should keep state even when members aren't messaged"
   }
 }
 
@@ -870,4 +984,55 @@ run "rejects_app_without_rest_api_support" {
   }
 
   expect_failures = [aws_api_gateway_rest_api.this]
+}
+
+run "rejects_member_policy_without_okta" {
+  command = plan
+
+  variables {
+    member_policy_config = { prohibited_key_types = ["ed25519"] }
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+run "rejects_member_policy_on_older_app" {
+  command = plan
+
+  variables {
+    okta_config = {
+      enabled     = true
+      domain      = "acme.okta.com"
+      client_id   = "client"
+      private_key = "okta-key"
+      sync_rules  = [{ okta_group_name = "Engineering", github_team_name = "eng" }]
+    }
+    member_policy_config = { name = "present" }
+    app_version          = "v1.4.0"
+  }
+
+  expect_failures = [aws_lambda_function.this]
+}
+
+run "rejects_bad_member_policy" {
+  command = plan
+
+  variables {
+    member_policy_config = {
+      prohibited_key_types = ["ed25519-256", "ecdsa-128"]
+      name                 = "first-name"
+    }
+  }
+
+  expect_failures = [var.member_policy_config]
+}
+
+run "rejects_grace_period_without_enforcement" {
+  command = plan
+
+  variables {
+    member_policy_config = { name = "present", enforce = false, name_grace_days = 3 }
+  }
+
+  expect_failures = [var.member_policy_config]
 }

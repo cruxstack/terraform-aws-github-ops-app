@@ -3,7 +3,7 @@
 variable "app_version" {
   description = "Git tag, branch, or commit of github-ops-app to build. `latest` builds its default branch, which can include breaking changes."
   type        = string
-  default     = "v1.4.0"
+  default     = "v1.5.0"
 
   validation {
     condition     = length(trimspace(var.app_version)) > 0
@@ -248,6 +248,47 @@ variable "okta_sync_schedule" {
   }
 }
 
+variable "member_policy_config" {
+  description = "What group members' GitHub accounts must meet to be synced to teams. It needs `okta_config`, whose sync enforces it, and github-ops-app v1.5.0 or later. `prohibited_key_types` lists the SSH key types, as `ssh-keygen -t` names them, that members may not push or sign commits with; a size limits a type to keys of that size or smaller, as `rsa-2048` does. `name` is what the GitHub profile name must have: `off`, `present` (a first and a last name), `last-name` (the Okta last name), or `full-name` (the Okta first name or nickname, and last name). Members who fail it are kept out of synced teams, or only reported when `enforce` is false; `name_grace_days` gives those whose only problem is their name that many days to fix it. With Slack, `notify_members` sends each one a direct message, which needs the Slack app's `users:read` and `users:read.email` scopes, and `slack_footer_note` is Slack mrkdwn added to it. Messages and grace periods keep state under `report_config.state_parameter_prefix`."
+  type = object({
+    prohibited_key_types = optional(list(string), [])
+    name                 = optional(string, "off")
+    enforce              = optional(bool, true)
+    name_grace_days      = optional(number, 0)
+    notify_members       = optional(bool, true)
+    slack_footer_note    = optional(string, "")
+  })
+  default = {}
+
+  validation {
+    condition = alltrue([
+      for t in var.member_policy_config.prohibited_key_types :
+      can(regex("^(dsa|ecdsa-sk|ed25519|ed25519-sk|rsa(-[1-9][0-9]*)?|ecdsa(-(256|384|521))?)$", t))
+    ])
+    error_message = "member_policy_config.prohibited_key_types must be dsa, rsa, ecdsa, ecdsa-sk, ed25519, or ed25519-sk, or rsa or ecdsa with a size, such as rsa-2048 or ecdsa-256."
+  }
+
+  validation {
+    condition     = contains(["off", "present", "last-name", "full-name"], var.member_policy_config.name)
+    error_message = "member_policy_config.name must be one of: off, present, last-name, full-name."
+  }
+
+  validation {
+    condition     = var.member_policy_config.name_grace_days >= 0 && floor(var.member_policy_config.name_grace_days) == var.member_policy_config.name_grace_days
+    error_message = "member_policy_config.name_grace_days must be a whole number of 0 or more."
+  }
+
+  validation {
+    condition     = var.member_policy_config.name_grace_days == 0 || (var.member_policy_config.name != "off" && var.member_policy_config.enforce)
+    error_message = "member_policy_config.name_grace_days requires a name requirement and enforce, since members who aren't kept out of teams need no grace period."
+  }
+
+  validation {
+    condition     = length(var.member_policy_config.prohibited_key_types) > 0 || var.member_policy_config.name != "off" || var.member_policy_config.slack_footer_note == ""
+    error_message = "member_policy_config.slack_footer_note requires prohibited_key_types or a name requirement."
+  }
+}
+
 # --------------------------------------------------------- security alerts ---
 
 variable "security_alerts_config" {
@@ -288,7 +329,7 @@ variable "security_alerts_schedule" {
 # ----------------------------------------------------------------- reports ---
 
 variable "report_config" {
-  description = "How often the scheduled reports post to Slack. `every-run` posts after every run. `daily` posts a report when it changes, and otherwise once a day at the first run after `daily_time` (24-hour) in `timezone`, so the schedules can run hourly; the function keeps what each report last posted in SSM String parameters under `state_parameter_prefix` (default `<ssm_config.parameter_prefix>state/`)."
+  description = "How often the scheduled reports post to Slack. `every-run` posts after every run. `daily` posts a report when it changes, and otherwise once a day at the first run after `daily_time` (24-hour) in `timezone`, so the schedules can run hourly; the function keeps what each report last posted in SSM String parameters under `state_parameter_prefix` (default `<ssm_config.parameter_prefix>state/`), where `member_policy_config` keeps its state too."
   type = object({
     repeat                 = optional(string, "every-run")
     daily_time             = optional(string, "09:00")
