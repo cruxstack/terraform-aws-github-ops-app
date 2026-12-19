@@ -5,8 +5,6 @@ on:
 
 permissions:
   contents: read
-  checks: write
-  pull-requests: write
 
 jobs:
   test:
@@ -18,20 +16,11 @@ jobs:
           persist-credentials: false
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
-      - name: Terraform Setup
-        run: terraform init -backend=false
-      - name: Terraform Format
-        run: terraform fmt -check -recursive
-      - name: Terraform Validate
-        run: terraform validate
+      - name: Lint Terraform
+        uses: cruxstack/terraform-lint-module-action@3234e8891a07eb264f4f4ca9538113ccc8538ad8 # v1.0.1
       - name: Terraform Test
         run: terraform test
       - name: Validate Example
         run: |
           terraform -chdir=examples/complete init -backend=false
           terraform -chdir=examples/complete validate
-      - name: Lint Terraform
-        uses: reviewdog/action-tflint@8de8f6134bd8068970d7261f6b831964df82b92c # v1.29.0
-        with:
-          github_token: ${{ secrets.github_token }}
-          filter_mode: "nofilter"
