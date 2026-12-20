@@ -113,7 +113,7 @@ output "webhook_secret" {
 }
 
 output "admin_token" {
-  description = "Admin token for the /server/* and /scheduled/* endpoints (generated if not provided)"
+  description = "Admin token for the `/server/*` and `/scheduled/*` endpoints (generated if not provided)"
   value       = local.enabled && local.admin_enabled ? local.admin_token : null
   sensitive   = true
 }
