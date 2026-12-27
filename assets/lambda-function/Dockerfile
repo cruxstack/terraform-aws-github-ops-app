@@ -26,7 +26,7 @@ RUN go build -trimpath -tags lambda.norpc -ldflags "-s -w -X main.version=${APP_
 
 # ------------------------------------------------------------------ package ---
 
-FROM alpine:3.24 AS package
+FROM alpine:3.25 AS package
 
 COPY --from=base /opt/app/dist /opt/app/dist
 
